@@ -6,12 +6,13 @@
 #include "art.h"
 #include "places.h"
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <ctype.h>
 
-#define VERSION "1.0.1"
+#define VERSION "1.1"
 #define MAXP 6
 #define REFRESH_MS (15*60*1000)
 
@@ -108,6 +109,11 @@ static void join(const char *ssid,const char *pass){if(ssid!=wifi){char t[33];sn
 enum{KB_PW,KB_TOWN};
 static struct{int k,i;uint32_t bad;const char *msg;}kb;static int caps;
 static char town[32];
+// town names while you type: a quiet search a moment after each letter, best guesses first
+static place_t sug[6];static int nsug;static char sug_q[32];static uint32_t sug_due;static bool sug_done;static int sug_col,sug_i;static int town_letters(void){int n=0;for(int i=0;town[i];i++)if(isalpha((unsigned char)town[i]))n++;return n;}
+static void town_changed(void){if(town_letters()>=3){sug_due=now+450;sug_done=false;
+        // keep the ideas that still fit while the new search runs
+        int k=0,l=strlen(town);for(int i=0;i<nsug;i++)if(!strncasecmp(sug[i].name,town,l))sug[k++]=sug[i];nsug=k;sug_i=0;}else{sug_due=0;nsug=0;sug_q[0]=0;sug_done=false;}}
 static const char LOW[]="abcdefghijklmnopqrstuvwxyz0123456789-_.@!#$%&*+=?";
 static const char SYM[]=" ,;:'\"/\\|()[]{}<>^~`0123456789-_.@!#$%&*+=?";
 static const char TOWN[]="abcdefghijklmnopqrstuvwxyz -'.\b\n";
@@ -116,7 +122,7 @@ static const char *kchars(int *cols,int *ch){
     if(kb.k==KB_PW){int n=0;for(const char*p=caps==2?SYM:LOW;*p;p++)kset[n++]=caps==1&&*p>='a'&&*p<='z'?*p-32:*p;kset[n++]=1;kset[n++]='\b';kset[n++]='\n';kset[n]=0;*cols=13;*ch=9;return kset;}   // 9 rows a key: a letter's tail stays clear of the highlight under it
     *cols=11;*ch=10;return TOWN;
 }
-static void keys(int k){kb.k=k;kb.i=0;kb.bad=0;caps=0;go(S_KEYS,0);}
+static void keys(int k){kb.k=k;kb.i=0;kb.bad=0;caps=0;if(k==KB_TOWN&&!town[0]){nsug=0;sug_due=0;sug_q[0]=0;sug_done=false;}go(S_KEYS,0);}
 static void key_draw_(char q,int x,int y,int w,int h,bool on);
 static void key_draw(char q,int x,int y,int w,int h,bool on){GRP_BEGIN("key");key_draw_(q,x,y,w,h,on);GRP_END;}
 static void key_draw_(char q,int x,int y,int w,int h,bool on){int c=on?0:1;if(on)sel1(x,y,w,h);int cx=x+(w>>1),cy=y+(h>>1);
@@ -128,8 +134,11 @@ static void key_draw_(char q,int x,int y,int w,int h,bool on){int c=on?0:1;if(on
     else{char s[2]={q,0};S(s,cx-(Sw(s)>>1),cy-2,c);}}
 
 // ---------------------------------------------------------------- places and fetching
-enum{J_NONE,J_WX,J_FIND,J_AUTO};static int job,job_place,auto_try;
+enum{J_NONE,J_WX,J_FIND,J_AUTO,J_SUGGEST};static int job,job_place,auto_try;
 static place_t found[6];static int nfound;static place_t autop;static int grp;
+// towns in the country you're already using come first: your places, or where Find me guessed
+static void bias(place_t *p,int n){const char *cc=SV.np?SV.pl[SV.cur].cc:autop.cc;if(!cc[0])return;
+    place_t t[6];int k=0;for(int i=0;i<n;i++)if(!strcmp(p[i].cc,cc))t[k++]=p[i];for(int i=0;i<n;i++)if(strcmp(p[i].cc,cc))t[k++]=p[i];memcpy(p,t,n*sizeof *p);}
 static void fetch(int i){if(job!=J_NONE||p_net()!=NET_UP)return;char u[WX_URL_MAX];wx_url_forecast(u,&SV.pl[i]);p_get(u);job=J_WX;job_place=i;W_try[i]=now;}
 static void find_town(void){char u[WX_URL_MAX];wx_url_search(u,town);p_get(u);job=J_FIND;go(S_FIND,0);}
 static void find_me(void){auto_try=0;p_get(WX_AUTO_URL[0]);job=J_AUTO;go(S_AUTO,0);}
@@ -150,14 +159,17 @@ static void job_poll(void){
         if(ok&&wx_parse_forecast(b,&t)){W[i]=t;W_at[i]=now;bool first=!W_have[i]||W_old[i];W_have[i]=true;W_old[i]=false;W_fails[i]=0;if(i==SV.cur){keep_last();if(first&&scr==S_WX&&page==P_NOW)s_ready();}}
         else W_fails[i]++;}
     else if(j==J_FIND){if(scr!=S_FIND)return;int n=ok?wx_parse_search(b,found,6):-1;
-        if(n>0){nfound=n;go(S_RESULTS,0);}else{kb.msg=n==0?"NO TOWN BY THAT NAME":"COULDN'T SEARCH. TRY AGAIN";go(S_NOFIND,n==0?0:1);s_oops();}}
+        if(n>0){bias(found,n);nfound=n;go(S_RESULTS,0);}else{kb.msg=n==0?"NO TOWN BY THAT NAME":"COULDN'T SEARCH. TRY AGAIN";go(S_NOFIND,n==0?0:1);s_oops();}}
+    else if(j==J_SUGGEST){if(scr!=S_KEYS||kb.k!=KB_TOWN||strcmp(sug_q,town))return;   // an old search: a newer one is on its way
+        place_t t[6];int n=ok?wx_parse_search(b,t,6):-1;if(n<0){sug_due=now+3000;return;}
+        bias(t,n);memcpy(sug,t,sizeof t);nsug=n;sug_i=0;sug_done=true;}
     else if(j==J_AUTO){if(scr!=S_AUTO)return;
         if(ok&&wx_parse_auto(auto_try,b,&autop)){go(S_AUTOOK,0);s_pick();}
         else if(++auto_try<3){p_get(WX_AUTO_URL[auto_try]);job=J_AUTO;}
         else{go(S_NOFIND,2);s_oops();}}
 }
 static void keep_fresh(void){   // the shown place every 15 minutes; after a miss, again in 1 minute, slowing to 10
-    if(job!=J_NONE||p_net()!=NET_UP||!SV.np)return;int i=SV.cur;
+    if(job!=J_NONE||p_net()!=NET_UP||!SV.np||(scr==S_KEYS&&kb.k==KB_TOWN))return;int i=SV.cur;
     uint32_t wait=W_fails[i]?(uint32_t)(60000<<(W_fails[i]>4?4:W_fails[i]-1)):REFRESH_MS;if(wait>600000&&W_fails[i])wait=600000;
     uint32_t last=W_fails[i]?W_try[i]:W_at[i];
     if(!W_have[i]||W_old[i]){if(!W_try[i]||now-W_try[i]>(W_fails[i]?wait:0))fetch(i);}
@@ -466,9 +478,9 @@ static void type_key(void){int cols,ch;const char *chars=kchars(&cols,&ch);char 
         if(c=='\n'){if(strlen(pw)<8){s_oops();kb.bad=now;kb.msg="AT LEAST 8 CHARACTERS";}else{s_pick();join(wifi,pw);}return;}
         s_tick();int l=strlen(pw);if(l<63){pw[l]=c;pw[l+1]=0;}return;}
     int l=strlen(town);
-    if(c=='\b'){s_tick();if(l)town[l-1]=0;return;}
+    if(c=='\b'){s_tick();if(l)town[l-1]=0;town_changed();return;}
     if(c=='\n'){int real=0;for(int i=0;town[i];i++)if(isalpha((unsigned char)town[i]))real++;if(real<2){s_oops();kb.bad=now;kb.msg="TYPE AT LEAST 2 LETTERS";return;}s_pick();find_town();return;}
-    s_tick();if(l<30){if(c==' '&&(l==0||town[l-1]==' '))return;town[l]=l==0||town[l-1]==' '||town[l-1]=='-'?toupper((unsigned char)c):c;town[l+1]=0;}
+    s_tick();if(l<30){if(c==' '&&(l==0||town[l-1]==' '))return;town[l]=l==0||town[l-1]==' '||town[l-1]=='-'?toupper((unsigned char)c):c;town[l+1]=0;town_changed();}
 }
 
 // ---------------------------------------------------------------- buttons
@@ -491,15 +503,25 @@ static void press(int k){
     case S_SCAN:break;
     case S_NOWIFI:if(k==K_A){s_pick();char s[33],p[65];if(p_shared_wifi(s,p)&&!strcmp(s,wifi)&&!pw[0])join(s,p);else if(pw[0])join(wifi,pw);else scan();}else if(k==K_B){s_back();scan();}else if(mv){s_tick();scan();}break;
     case S_KEYS:{int cols,ch;const char *chars=kchars(&cols,&ch);int n=strlen(chars),c=cols;
+        bool sg=kb.k==KB_TOWN&&nsug>0;int R=(n+c-1)/c;
+        if(kb.i>=n&&!sg)kb.i=n-1;
+        if(kb.i>=n){   // on the town names under the keys
+            if(k==K_A){s_pick();add_place(&sug[sug_i<nsug?sug_i:0]);}
+            else if(k==K_L||k==K_R){sug_i=(sug_i+(k==K_R?1:nsug-1))%nsug;s_tick();}
+            else if(k==K_B){s_back();int l=strlen(town);if(l)town[l-1]=0;town_changed();kb.i=n-1;}
+            else if(k==K_U){kb.i=(R-1)*c+sug_col;if(kb.i>n-1)kb.i=n-1;s_tick();}
+            else if(k==K_D){kb.i=sug_col;s_tick();}
+            break;}
+        if(sg&&((k==K_D&&kb.i/c==R-1)||(k==K_U&&kb.i/c==0))){sug_col=kb.i%c;kb.i=n;s_tick();break;}
         if(k==K_A)type_key();
-        else if(k==K_B){s_back();if(kb.k==KB_PW){int l=strlen(pw);if(l)pw[l-1]=0;else scan();}else{int l=strlen(town);if(l)town[l-1]=0;else go(S_WHERE,2);}}
+        else if(k==K_B){s_back();if(kb.k==KB_PW){int l=strlen(pw);if(l)pw[l-1]=0;else scan();}else{int l=strlen(town);if(l){town[l-1]=0;town_changed();}else go(S_WHERE,2);}}
         else if(k==K_L){kb.i=kb.i%c?kb.i-1:(kb.i+c-1<n-1?kb.i+c-1:n-1);s_tick();}
         else if(k==K_R){kb.i=(kb.i%c==c-1||kb.i==n-1)?kb.i-kb.i%c:kb.i+1;s_tick();}
-        else{int R=(n+c-1)/c,y=kb.i/c,x=kb.i%c;do y=(y+mv+R)%R;while(y*c+x>=n);kb.i=y*c+x;s_tick();}
+        else{int y=kb.i/c,x=kb.i%c;do y=(y+mv+R)%R;while(y*c+x>=n);kb.i=y*c+x;s_tick();}
         break;}
     case S_FIND:if(k==K_B){s_back();job=J_NONE;keys(KB_TOWN);}break;
     case S_AUTO:if(k==K_B){s_back();job=J_NONE;go(S_WHERE,0);}break;
-    case S_AUTOOK:if(k==K_A){s_pick();add_place(&autop);}else if(k==K_B){s_back();go(S_WHERE,1);}break;
+    case S_AUTOOK:if(k==K_A){s_pick();add_place(&autop);}else if(k==K_B){s_back();town[0]=0;keys(KB_TOWN);}break;
     case S_NOFIND:if(k==K_A){s_pick();if(sel==2)find_me();else if(sel==1)find_town();else keys(KB_TOWN);}else if(k==K_B){s_back();go(S_WHERE,sel==2?1:2);}break;
     case S_FULL:s_back();go(S_PLACES,0);break;
     case S_SHOW:if(k==K_B){s_back();go(S_MENU,M_SHOW);break;}
@@ -533,6 +555,15 @@ static void draw(void){
         if(kb.bad&&now-kb.bad<2200){card(2,2,124,18,1,1);Sm(kb.msg,8,0);}
         else{S(fit(label,120,false),4,2,1);card(2,9,124,11,0,1);int l=strlen(val);int keep=kb.k==KB_PW?16:19;const char *t=l>keep?val+l-keep:val;int e=kb.k==KB_PW?mono(t,5,12,1,-1):S(t,5,12,1);if((now/500)&1)box(e+1,17,5,1,1);}
         int cw2=124/cols,x0=2+((124-cw2*cols)>>1);int y0=kb.k==KB_PW?22:23;for(int i=0;i<n;i++)key_draw(chars[i],x0+(i%cols)*cw2,y0+(i/cols)*ch,cw2,ch,i==kb.i);
+        if(kb.k==KB_TOWN){   // town names that fit what you've typed, under the keys
+            if(nsug>0){bool on=kb.i>=n;const place_t *q=&sug[sug_i<nsug?sug_i:0];char more[8]="";if(nsug>1)snprintf(more,sizeof more,"%d/%d",sug_i+1,nsug);int mw=more[0]?Sw(more)+4:0;
+                // the town and its province or state, or its country if that's too long, or just the town
+                char t[64];snprintf(t,sizeof t,"%s, %s",q->name,q->region[0]?q->region:q->cc);upper(t);
+                if(Sw(t)>114-mw&&q->cc[0]){snprintf(t,sizeof t,"%s, %s",q->name,q->cc);upper(t);}
+                GRP_BEGIN("ideas");if(on)sel1(3,54,121,8);S(fit(t,114-mw,false),6,56,on?0:1);if(more[0])Sr(more,121,56,on?0:1);GRP_END;}
+            else if(sug_due||job==J_SUGGEST)wait_dots(58,57);
+            else if(sug_done)Sm("NO TOWNS BY THAT NAME YET",56,1);
+            else if(town_letters()<3)Sm("TOWNS SHOW AFTER 3 LETTERS",56,1);}
         break;}
     case S_WHERE:build_list();title("Where?",NULL);list(13,3,false);
         {static const char *HH[3]={"A GUESS FROM YOUR INTERNET","CITIES ALL OVER THE WORLD","ANY TOWN, ANYWHERE"};Sm(HH[sel<3?sel:0],55,1);}break;
@@ -543,7 +574,7 @@ static void draw(void){
     case S_AUTO:title("Find me",NULL);Sm("ASKING THE INTERNET",22,1);Sm("WHERE YOU ARE",30,1);wait_dots(58,40);break;
     case S_AUTOOK:{title("Is this you?",NULL);char l[48];snprintf(l,sizeof l,"%s",autop.name);J(fit(l,118,true),64-Jw(fit(l,118,true),1)/2,17,1,1);
         snprintf(l,sizeof l,"%s%s%s",autop.region,autop.region[0]&&autop.cc[0]?" ":"",autop.cc);upper(l);Sm(fit(l,118,false),31,1);
-        Sm("IT CAN BE A TOWN OR TWO OFF",40,1);Sm("A  USE IT     B  PICK ANOTHER",55,1);break;}
+        Sm("IT CAN BE A FEW TOWNS OFF",40,1);Sm("A  USE IT     B  TYPE MY TOWN",55,1);break;}
     case S_NOFIND:{title(sel==2?"Find me":"Searching",NULL);
         if(sel==2){Sm("COULDN'T FIND YOU",22,1);Sm("A  TRY AGAIN",42,1);Sm("B  PICK FROM A LIST",51,1);}
         else{char l[48];snprintf(l,sizeof l,"%s",town);upper(l);Sm(fit(l,118,false),18,1);Sm(kb.msg?kb.msg:"",27,1);Sm(sel==1?"A  TRY AGAIN":"A  TYPE IT AGAIN",42,1);Sm("B  BACK",51,1);}break;}
@@ -553,7 +584,7 @@ static void draw(void){
         char r[48];snprintf(r,sizeof r,"%s%s%s",SV.pl[popt_i].region,SV.pl[popt_i].region[0]&&SV.pl[popt_i].cc[0]?" ":"",SV.pl[popt_i].cc);upper(r);Sm(fit(r,118,false),46,1);break;}
     case S_MENU:build_list();title("Settings",NULL);list(13,3,true);{char h[64];snprintf(h,sizeof h,"%s",MENU_H[sel<M_N?sel:0]);upper(h);Sm(fit(h,120,false),55,1);}break;
     case S_ABOUT:{title("About",NULL);
-        if(!about_n){char t[600];snprintf(t,sizeof t,"NIMBUS %s BY JAY CHUGSTEIN. WEATHER DATA BY OPEN-METEO.COM (CC BY 4.0), AND TOWN SEARCH BY OPEN-METEO TOO. FIND ME ASKS IPAPI.CO, IPWHO.IS OR IP-API.COM WHERE YOUR INTERNET ADDRESS IS, SO IT CAN BE A TOWN OR TWO OFF. YOUR PLACES, SETTINGS AND THE LAST FORECAST STAY ON YOUR POOM.",VERSION);
+        if(!about_n){char t[600];snprintf(t,sizeof t,"NIMBUS %s BY JAY CHUGSTEIN. WEATHER DATA BY OPEN-METEO.COM (CC BY 4.0). TOWN SEARCH BY OPEN-METEO, WITH PLACE NAMES FROM GEONAMES.ORG (CC BY 4.0). FIND ME ASKS IPAPI.CO, IPWHO.IS OR IP-API.COM WHERE YOUR INTERNET ADDRESS IS, SO IT CAN BE A FEW TOWNS OFF. YOUR PLACES, SETTINGS AND THE LAST FORECAST STAY ON YOUR POOM.",VERSION);
             wrap_into(t,114,about_l,&about_n);}
         int top=about_top;if(top>about_n-6)top=about_n-6;if(top<0)top=0;
         for(int i=0;i<6&&top+i<about_n;i++)S(about_l[top+i],4,14+i*8,1);
@@ -606,6 +637,7 @@ void ui_frame(void){
             memset(pw,0,sizeof pw);s_ready();if(from_menu){from_menu=false;go(S_MENU,M_WIFI);}else if(SV.np){page=P_NOW;go(S_WX,0);}else go(S_WHERE,0);}
         else if(ns==NET_FAILED||ns==NET_NOPASS||ns==NET_NONET){join_fail=ns;s_oops();go(S_NOWIFI,0);}}
     if(scr==S_SCAN){int n=p_scan_done(nets,16);if(n>=0){nnets=n;go(S_WIFI,0);}}
+    if(scr==S_KEYS&&kb.k==KB_TOWN&&sug_due&&now>=sug_due&&job==J_NONE&&p_net()==NET_UP){char u[WX_URL_MAX];wx_url_search(u,town);p_get(u);job=J_SUGGEST;snprintf(sug_q,sizeof sug_q,"%s",town);sug_due=0;}
     job_poll();keep_fresh();keep_wifi();storm_tick();ambience();sound_tick();
     // the screen dims when nobody's touched it for 2 minutes (an OLED can burn in); it never goes off
     if(SV.dim&&scr==S_WX){idle_ms+=dt;if(!dimmed&&idle_ms>120000){dimmed=true;p_contrast(0x08);}}

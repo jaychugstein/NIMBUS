@@ -16,7 +16,7 @@ NIMBUS turns your [POOM](https://github.com/The-POOM/the_poom) into a little wea
   <img src="pictures/skies.png" alt="Six POOMs showing NIMBUS: snow in Toronto, a thunderstorm in Miami with the screen and lights flashing white, sun in Phoenix, rain in Vancouver, fog in London and a clear night in Reykjavik">
 </p>
 
-**Version 1.0.1** · [The pages](#the-pages) · [The lights](#the-lights) · [Places](#places) · [Settings](#settings) · [Buttons](#buttons) · [Put it on your POOM](#put-it-on-your-poom) · [Questions](#questions)
+**Version 1.1** · [The pages](#the-pages) · [The lights](#the-lights) · [Places](#places) · [Settings](#settings) · [Buttons](#buttons) · [Put it on your POOM](#put-it-on-your-poom) · [Questions](#questions)
 
 ## The pages
 
@@ -61,9 +61,13 @@ Open **Settings** and pick **Light show** to see every sky NIMBUS knows, one aft
 
 NIMBUS keeps up to six places. **Up** and **Down** switch between them, and it fetches the others ahead of time so they're ready.
 
-- **Find me** works out roughly where you are from your internet connection. It can be a town or two off.
+- **Type a town** finds anywhere. After three letters, matching towns show under the keys and fill in as you type, with towns in your own country first. Press **Down** to reach them, **Left** and **Right** to flip through them, and **A** to add one.
+- **Find me** guesses from your internet connection. That often points to your internet company's nearest big city, so it can be a few towns off. If it is, press **B** and type your town.
 - **Pick from a list** has 115 towns and cities across Canada, the United States, the UK and Ireland, Australia and New Zealand, and the rest of the world.
-- **Type a town** finds anywhere else.
+
+<p align="center">
+  <img src="pictures/town-search.png" alt="NIMBUS on a POOM: Hali typed on the keyboard, and Halifax, Nova Scotia showing under the keys as the first of three towns">
+</p>
 
 ## Settings
 
@@ -114,9 +118,9 @@ To open it again later: **THE GAMER**, then **GAME SLOT**, then **PLAY CURRENT G
 
 **Does it need Wi-Fi?** Yes, to get the weather. If your POOM already knows your Wi-Fi, NIMBUS uses it. If not, pick your network and type the password once. A network that works is saved in the POOM's own settings.
 
-**Where does the weather come from?** [Open-Meteo](https://open-meteo.com), a free weather service that needs no account and no key. Town search comes from Open-Meteo too.
+**Where does the weather come from?** [Open-Meteo](https://open-meteo.com), a free weather service that needs no account and no key. Town search comes from Open-Meteo too, with place names from [GeoNames](https://www.geonames.org).
 
-**What does Find me send?** It asks ipapi.co, ipwho.is or ip-api.com where your internet address is. That gives a rough location, often your town or the one next door. You can always pick from the list or type a town instead.
+**Why did Find me pick a city I'm not in?** It asks ipapi.co, ipwho.is or ip-api.com where your internet address is. That gives a rough location, and for many people it's the city where their internet company connects them. Type your town instead, and it shows up after a few letters.
 
 **How often does it update?** Every 15 minutes while it's open. **Update now** in Settings gets it straight away. If the Wi-Fi drops, it keeps showing the last weather and marks it **OLD** or **NO WI-FI**.
 
@@ -154,4 +158,6 @@ To run the tests on a computer: `sh test/build.sh`, then `/tmp/pcrun shots /tmp/
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE), and [CREDITS.md](CREDITS.md) for the work this is built on. Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Made by Jay Chugstein. Not an official POOM app.
+MIT. See [LICENSE](LICENSE), and [CREDITS.md](CREDITS.md) for the work this is built on. Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Location data based on [GeoNames](https://www.geonames.org), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Made by Jay Chugstein. Not an official POOM app.
+
+NIMBUS uses the free Open-Meteo and ip-api.com services, which are for non-commercial use only. If you build something you sell from this code, you need their paid plans.

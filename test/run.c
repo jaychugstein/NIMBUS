@@ -15,7 +15,7 @@ void ui_test_add(const place_t *p);
 // ---------------------------------------------------------------- made-up weather
 typedef struct{const char *name;int code,isday;float temp,feels,wind,gust;int hum;int y,mo,d,h,mi;int dcode[6];float dmax[6],dmin[6];int dpop[6];int rise,set;float uv;int hcode;int utc;}scen_t;
 static scen_t SC;
-static int http_code=200;static bool web_dead,auto_dead[3],bad_json,by_place;
+static int http_code=200;static bool web_dead,auto_dead[3],bad_json,by_place,toronto_guess;
 static char *json_forecast(const scen_t *s){
     static char ob[60000];char *o=ob;int n=0;
     n+=sprintf(o+n,"{\"latitude\":44.75,\"longitude\":-79.875,\"generationtime_ms\":0.3,\"utc_offset_seconds\":%d,\"timezone\":\"America/Toronto\",\"timezone_abbreviation\":\"GMT-5\",\"elevation\":180.0,",s->utc);
@@ -54,12 +54,16 @@ char *H_answer(const char *url,int *code){
         return json_forecast(&SC);}
     if(strstr(url,"geocoding-api")){*code=200;if(web_dead)return NULL;
         if(strstr(url,"name=Penetanguishene"))return strdup("{\"results\":[{\"id\":6100832,\"name\":\"Penetanguishene\",\"latitude\":44.76681,\"longitude\":-79.93286,\"elevation\":180.0,\"feature_code\":\"PPL\",\"country_code\":\"CA\",\"admin1_id\":6093943,\"timezone\":\"America/Toronto\",\"population\":8962,\"country_id\":6251999,\"country\":\"Canada\",\"admin1\":\"Ontario\"}],\"generationtime_ms\":0.6}");
+        if(strstr(url,"name=Penet"))return strdup("{\"results\":[{\"name\":\"Penetanguishene\",\"latitude\":44.76681,\"longitude\":-79.93286,\"country_code\":\"CA\",\"country\":\"Canada\",\"admin1\":\"Ontario\"}]}");
+        if(strstr(url,"name=Pene&"))return strdup("{\"results\":[{\"name\":\"Penedo\",\"latitude\":-10.29,\"longitude\":-36.58,\"country_code\":\"BR\",\"country\":\"Brazil\",\"admin1\":\"Alagoas\"},{\"name\":\"Penetanguishene\",\"latitude\":44.76681,\"longitude\":-79.93286,\"country_code\":\"CA\",\"country\":\"Canada\",\"admin1\":\"Ontario\"}]}");
+        if(strstr(url,"name=Pen&"))return strdup("{\"results\":[{\"name\":\"Pensacola\",\"latitude\":30.42,\"longitude\":-87.22,\"country_code\":\"US\",\"admin1\":\"Florida\"},{\"name\":\"Penrith\",\"latitude\":-33.75,\"longitude\":150.69,\"country_code\":\"AU\",\"admin1\":\"New South Wales\"},{\"name\":\"Penticton\",\"latitude\":49.48,\"longitude\":-119.59,\"country_code\":\"CA\",\"admin1\":\"British Columbia\"},{\"name\":\"Penetanguishene\",\"latitude\":44.76681,\"longitude\":-79.93286,\"country_code\":\"CA\",\"country\":\"Canada\",\"admin1\":\"Ontario\"}]}");
+        if(strstr(url,"name=Hali"))return strdup("{\"results\":[{\"name\":\"Halifax\",\"latitude\":44.65,\"longitude\":-63.58,\"country_code\":\"CA\",\"admin1\":\"Nova Scotia\"},{\"name\":\"Halifax\",\"latitude\":53.72,\"longitude\":-1.86,\"country_code\":\"GB\",\"admin1\":\"England\"},{\"name\":\"Haliburton\",\"latitude\":45.05,\"longitude\":-78.51,\"country_code\":\"CA\",\"admin1\":\"Ontario\"}]}");
         if(strstr(url,"name=London"))return strdup("{\"results\":[{\"name\":\"London\",\"latitude\":51.50853,\"longitude\":-0.12574,\"country_code\":\"GB\",\"country\":\"United Kingdom\",\"admin1\":\"England\"},{\"name\":\"London\",\"latitude\":42.98339,\"longitude\":-81.23304,\"country_code\":\"CA\",\"country\":\"Canada\",\"admin1\":\"Ontario\"},{\"name\":\"London\",\"latitude\":37.12898,\"longitude\":-84.08326,\"country_code\":\"US\",\"admin1\":\"Kentucky\"},{\"name\":\"London\",\"latitude\":39.88645,\"longitude\":-83.44825,\"country_code\":\"US\",\"admin1\":\"Ohio\"}]}");
         if(strstr(url,"name=Montr"))return strdup("{\"results\":[{\"name\":\"Montr\\u00e9al\",\"latitude\":45.50884,\"longitude\":-73.58781,\"country_code\":\"CA\",\"admin1\":\"Qu\\u00e9bec\"}]}");
         if(strstr(url,"name=Whang"))return strdup("{\"results\":[{\"name\":\"Whang\\u0101rei\",\"latitude\":-35.72517,\"longitude\":174.32391,\"country_code\":\"NZ\",\"admin1\":\"Northland\"}]}");
         if(strstr(url,"name=Llanfair"))return strdup("{\"results\":[{\"name\":\"Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch\",\"latitude\":53.2236,\"longitude\":-4.1957,\"country_code\":\"GB\",\"admin1\":\"Wales\"}]}");
         return strdup("{\"generationtime_ms\":0.4}");}
-    if(strstr(url,"ipapi.co")){if(auto_dead[0]||web_dead)return NULL;return strdup("{\"ip\":\"203.0.113.9\",\"city\":\"Midland\",\"region\":\"Ontario\",\"country_code\":\"CA\",\"latitude\":44.75,\"longitude\":-79.89}");}
+    if(strstr(url,"ipapi.co")){if(auto_dead[0]||web_dead)return NULL;if(toronto_guess)return strdup("{\"ip\":\"203.0.113.9\",\"city\":\"Toronto\",\"region\":\"Ontario\",\"country_code\":\"CA\",\"latitude\":43.65,\"longitude\":-79.38}");return strdup("{\"ip\":\"203.0.113.9\",\"city\":\"Midland\",\"region\":\"Ontario\",\"country_code\":\"CA\",\"latitude\":44.75,\"longitude\":-79.89}");}
     if(strstr(url,"ipwho.is")){if(auto_dead[1]||web_dead)return NULL;return strdup("{\"success\":true,\"city\":\"Midland\",\"region\":\"Ontario\",\"country_code\":\"CA\",\"latitude\":44.75,\"longitude\":-79.89}");}
     if(strstr(url,"ip-api.com")){if(auto_dead[2]||web_dead)return NULL;return strdup("{\"status\":\"success\",\"city\":\"Midland\",\"regionName\":\"Ontario\",\"countryCode\":\"CA\",\"lat\":44.75,\"lon\":-79.89}");}
     return NULL;
@@ -165,7 +169,7 @@ static void flow(const char *dir){
     for(int i=0;i<3;i++)auto_dead[i]=true;tap(K_A);wait(300);S_(dir,"f13_auto");wait(3000);S_(dir,"f14_auto_fail");
     // the first two down, the third answers
     auto_dead[2]=false;tap(K_A);wait(3400);S_(dir,"f15_auto_ok");for(int i=0;i<3;i++)auto_dead[i]=false;
-    tap(K_B);wait(200);tap(K_A);S_(dir,"f16_group");tap(K_D);tap(K_D);tap(K_D);tap(K_D);S_(dir,"f17_group_world");tap(K_A);tapn(K_U,2,30);S_(dir,"f18_spot_poles");tap(K_B);tap(K_B);
+    tap(K_B);wait(200);S_(dir,"f15b_keys_after_findme");tap(K_B);wait(200);tap(K_U);tap(K_A);S_(dir,"f16_group");tap(K_D);tap(K_D);tap(K_D);tap(K_D);S_(dir,"f17_group_world");tap(K_A);tapn(K_U,2,30);S_(dir,"f18_spot_poles");tap(K_B);tap(K_B);
     // type a town: no such town, then the network fails mid-search, then a real one
     tap(K_D);tap(K_A);wait(100);town(dir,"Zzyzxq","f19_none");S_(dir,"f20_none_msg");
     tap(K_A);web_dead=true;kcur=0;kb_to(TOWNK,11,strlen(TOWNK)-1);tap(K_A);wait(1300);S_(dir,"f21_search_fail");web_dead=false;tap(K_B);tap(K_A);
@@ -176,7 +180,7 @@ static void flow(const char *dir){
     // the menu
     tap(K_A);S_(dir,"f26_menu");tapn(K_D,4,20);S_(dir,"f27_menu_lights");tapn(K_D,2,20);S_(dir,"f27b_menu_show");tap(K_A);
     for(int i=0;i<10;i++){char nm[32];snprintf(nm,sizeof nm,"fs%02d_show",i);S_(dir,nm);for(int j=0;j<12;j++){wait(250);snprintf(nm,sizeof nm,"fs%02d_show_%02d",i,j);S_(dir,nm);}tap(K_R);}
-    S_(dir,"fs10_round");tap(K_L);S_(dir,"fs11_back_one");wait(7000);S_(dir,"fs12_auto");tap(K_B);S_(dir,"fs13_menu");tapn(K_D,4,20);S_(dir,"f28_menu_about");tap(K_A);S_(dir,"f29_about");tap(K_B);
+    S_(dir,"fs10_round");tap(K_L);S_(dir,"fs11_back_one");wait(7000);S_(dir,"fs12_auto");tap(K_B);S_(dir,"fs13_menu");tapn(K_D,4,20);S_(dir,"f28_menu_about");tap(K_A);S_(dir,"f29_about");for(int i=0;i<12;i++){tap(K_D);char nm[24];snprintf(nm,sizeof nm,"f29_about_%02d",i);S_(dir,nm);}tapn(K_U,12,20);tap(K_B);
     tapn(K_U,10,20);tap(K_A);S_(dir,"f30_places");tap(K_D);tap(K_A);S_(dir,"f31_where2");tap(K_D);tap(K_D);tap(K_A);wait(100);town(dir,"Montr","f32_montreal");tap(K_A);wait(2200);S_(dir,"f33_montreal_now");
     tap(K_A);tap(K_A);S_(dir,"f34_places2");tap(K_A);S_(dir,"f35_popt");tap(K_D);tap(K_A);S_(dir,"f36_after_remove");tap(K_B);tap(K_B);wait(1500);
     // Up/Down switches places
@@ -268,11 +272,29 @@ static void pics(const char *dir){
     // the light show, from Settings
     tap(K_A);tapn(K_D,6,20);tap(K_A);wait(200);rec_to(dir,"show");wait(10*6500);fclose(rec);rec=NULL;
 }
+// ---------------------------------------------------------------- town names as you type
+static void typeahead_w(const char *dir,const char *raw,const char *w);
+static void typeahead_w(const char *dir,const char *raw,const char *w){
+    fresh_start();SC=base();H_seed(7);strcpy(HN.saved_ssid,"HomeNet");strcpy(HN.saved_pass,"password123");HN.web_ms=500;toronto_guess=true;
+    ui_start();wait(2600);tap(K_A);wait(3000);   // to Where?
+    S_(dir,"ta00_where");
+    if(raw){rec=fopen(raw,"wb");frames=0;char sn[256];snprintf(sn,sizeof sn,"%s.snd",raw);H_snd=fopen(sn,"w");fprintf(H_snd,"T0 %u\n",H_now);}
+    wait(1500);tap(K_A);wait(2500);S_(dir,"ta01_findme_toronto");wait(1500);   // Find me: only as close as Toronto
+    tap(K_B);wait(900);S_(dir,"ta01_keys");   // B: type my town
+    kcur=0;
+    for(int i=0;w[i];i++){const char *f=strchr(TOWNK,w[i]);while(kcur!=f-TOWNK){int tgt=f-TOWNK;int y=kcur/11,ty=tgt/11;if(y<ty){tap(K_D);kcur+=11;}else if(y>ty){tap(K_U);kcur-=11;}else if(kcur<tgt){tap(K_R);kcur++;}else{tap(K_L);kcur--;}wait(110);}
+        wait(250);tap(K_A);char nm[32];snprintf(nm,sizeof nm,"ta%02d_typed",2+i);wait(120);S_(dir,nm);wait(i>=2?1400:500);snprintf(nm,sizeof nm,"ta%02d_ideas",2+i);S_(dir,nm);}
+    for(int i=0;i<3;i++){tap(K_D);wait(220);}S_(dir,"ta07_on_ideas");wait(1200);
+    tap(K_A);wait(2600);S_(dir,"ta09_added");wait(3500);
+    if(raw){fclose(rec);rec=NULL;fclose(H_snd);H_snd=NULL;}
+    toronto_guess=false;
+}
 int main(int argc,char **argv){
     const char *m=argc>1?argv[1]:"shots";
     if(!strcmp(m,"shots")){shots(argc>2?argv[2]:"/tmp");printf("edge problems: %d %s\ntouching: %d\n%s",edge_total,edge_where,touch_total,touch_where);return 0;}
     if(!strcmp(m,"clip")){clip(argv[2],argv[3]);return 0;}
     if(!strcmp(m,"pics")){pics(argv[2]);return 0;}
+    if(!strcmp(m,"typeahead")){typeahead_w(argv[2],argc>3?argv[3]:NULL,argc>4?argv[4]:"pene");printf("edge problems: %d %s\ntouching: %d\n%s",edge_total,edge_where,touch_total,touch_where);return 0;}
     if(!strcmp(m,"fuzz")){fuzz(argc>2?atoi(argv[2]):1,argc>3?atoi(argv[3]):60);return 0;}
     if(!strcmp(m,"flow")){flow(argc>2?argv[2]:"/tmp");printf("edge problems: %d %s\ntouching: %d\n%s",edge_total,edge_where,touch_total,touch_where);return 0;}
     return 0;

@@ -1,5 +1,9 @@
 # What's new
 
+## 1.1
+- Town names fill in as you type. After three letters, matching towns show under the keys, with towns in your own country first. Left and Right flip through them, and A adds one.
+- When Find me guesses the wrong town, B takes you straight to typing yours.
+
 ## 1.0.1
 - A new title: a big sun rises and its rays start to turn, and NIMBUS drops in letter by letter with a bold shadow.
 

@@ -89,7 +89,7 @@ void wx_url_search(char *o,const char *typed){
         else{static const char H[]="0123456789ABCDEF";q[n++]='%';q[n++]=H[*s>>4];q[n++]=H[*s&15];}
     }
     q[n]=0;
-    snprintf(o,WX_URL_MAX,"https://geocoding-api.open-meteo.com/v1/search?name=%s&count=6&language=en&format=json",q);
+    snprintf(o,WX_URL_MAX,"https://geocoding-api.open-meteo.com/v1/search?name=%s&count=10&language=en&format=json",q);
 }
 const char *WX_AUTO_URL[3]={"https://ipapi.co/json/","https://ipwho.is/","http://ip-api.com/json/?fields=status,city,regionName,countryCode,lat,lon"};
 
