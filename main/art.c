@@ -88,21 +88,39 @@ static void art_icon_(int k,bool day,int cx,int cy,int big,uint32_t t){
 
 // ---------------------------------------------------------------- the title: NIMBUS comes in softly, a line draws out under it, a glint runs across
 bool art_title_done(uint32_t t){return t>=TITLE_MS;}
-void art_title(uint32_t t,bool press){
-    static const uint8_t B[4]={0,2,3,1};
-    const char *w="NIMBUS";int ww=Jw(w,2),x=(VW-ww+1)/2,y=12;
-    // the letters fall in one after another like big raindrops, with a little bounce as each one lands
-    (void)B;clip_on(2,2,VW-4,VH-4);GRP_BEGIN("name");
-    {int lx=x;for(int i=0;w[i];i++){char c[2]={w[i],0};int t0=i*110,d=(int)t-t0;
+static void title_letters(uint32_t t,int x,int y,int dx,int dy){
+    const char *w="NIMBUS";int lx=x;
+    for(int i=0;w[i];i++){char c[2]={w[i],0};int t0=250+i*110,d=(int)t-t0;
         if(d>0){int ly;if(d>=420)ly=y;else if(d<300){float f=d/300.f;ly=y-34+(int)lroundf(34*f*f);}else{float f=(d-300)/120.f;ly=y-(int)lroundf(3*sinf(f*3.14159f));}
-            J(c,lx,ly,1,2);}
-        lx+=Jw(c,2)+2;}}
-    // a glint: a thin slanted gap that runs across the letters once
-    if(t>=1300&&t<1800){int gx=x-10+(int)((t-1300)*(ww+20)/500);for(int yy=y;yy<y+20;yy++){int sx=gx+(y+20-yy)/3;dot(sx,yy,0);dot(sx+1,yy,0);}}
-    GRP_END;clip_off();
-    // the line under it grows out from the middle
-    if(t>=900){int half=t>=1300?36:(int)((t-900)*36/400);hline(64-half,63+half,37,1);}
-    // what it is, in small letters
-    if(t>=1300)Sm("WEATHER FOR YOUR POOM",41,1);
+            J(c,lx+dx,ly+dy,1,2);}
+        lx+=Jw(c,2)+1;}
+}
+void art_title(uint32_t t,bool press){
+    // NIMBUS in big letters that stand out from the screen: each letter has a dotted shadow behind it, with a clear line between
+    static uint8_t M[64][128],SH[64][128];
+    cls();title_letters(t,38,9,0,0);for(int y=0;y<VH;y++)for(int x=0;x<VW;x++)M[y][x]=px(x,y);
+    cls();title_letters(t,38,9,2,2);for(int y=0;y<VH;y++)for(int x=0;x<VW;x++)SH[y][x]=px(x,y);
+    cls();
+    // left: a big sun rises from below the screen and its rays start to turn
+    {int cy=20;if(t<700){float f=t/700.f;f=1-(1-f)*(1-f)*(1-f);cy=20+(int)lroundf(52*(1-f));}
+        int r=8,len=t<700?2+(int)(t*4/700):6;
+        clip_on(2,2,34,VH-4);
+        GRP_BEGIN("sun");disc(18,cy,r,1);
+        float a0=t*0.0007f;
+        for(int i=0;i<12;i++){float a=a0+i*6.2831853f/12;float c=cosf(a),sn=sinf(a);int l=(i&1)?len-2:len;
+            int x0=18+(int)lroundf(c*(r+3)),y0=cy+(int)lroundf(sn*(r+3)),x1=18+(int)lroundf(c*(r+2+l)),y1=cy+(int)lroundf(sn*(r+2+l));line(x0,y0,x1,y1,1);}
+        if(t>=700){dot(15,cy-4,0);dot(14,cy-3,0);dot(14,cy-2,0);}   // a little shine
+        GRP_END;clip_off();}
+    // right: NIMBUS, each letter dropping in like a big raindrop, with a little bounce
+    GRP_BEGIN("name");
+    for(int y=2;y<VH-2;y++)for(int x=38;x<VW-2;x++){
+        bool near=false;for(int a=-1;a<=1&&!near;a++)for(int b=-1;b<=1;b++){int yy=y+a,xx=x+b;if(yy>=0&&yy<VH&&xx>=0&&xx<VW&&M[yy][xx]){near=true;break;}}
+        if(M[y][x])dot(x,y,1);else if(!near&&SH[y][x])dot(x,y,1);}
+    // a glint runs across the letters once
+    if(t>=1500&&t<2000){int gx=28+(int)((t-1500)*105/500);for(int yy=9;yy<29;yy++){int sx=gx+(29-yy)/3;if(sx>=38){dot(sx,yy,0);dot(sx+1,yy,0);}}}
+    GRP_END;
+    // a line grows out from the middle, then what it is, in small letters
+    if(t>=1100){int half=t>=1500?60:(int)((t-1100)*60/400);hline(64-half,63+half,39,1);}
+    if(t>=1500)Sm("WEATHER FOR YOUR POOM",42,1);
     if(press&&t>=TITLE_MS&&(t/450)%2==0)Sm("PRESS A",53,1);
 }

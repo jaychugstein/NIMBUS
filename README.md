@@ -1,7 +1,7 @@
 # NIMBUS
 
 <p align="center">
-  <img src="pictures/title.gif" alt="NIMBUS's title screen on a POOM: the letters N I M B U S drop in one by one and bounce, a line draws under them, and Weather for your POOM appears">
+  <img src="pictures/title.gif" alt="NIMBUS's title screen on a POOM: a big sun rises and its rays turn, the letters N I M B U S drop in one by one with a bold shadow, a line draws under them, and Weather for your POOM appears">
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@ NIMBUS turns your [POOM](https://github.com/The-POOM/the_poom) into a little wea
   <img src="pictures/skies.png" alt="Six POOMs showing NIMBUS: snow in Toronto, a thunderstorm in Miami with the screen and lights flashing white, sun in Phoenix, rain in Vancouver, fog in London and a clear night in Reykjavik">
 </p>
 
-**Version 1.0** · [The pages](#the-pages) · [The lights](#the-lights) · [Places](#places) · [Settings](#settings) · [Buttons](#buttons) · [Put it on your POOM](#put-it-on-your-poom) · [Questions](#questions)
+**Version 1.0.1** · [The pages](#the-pages) · [The lights](#the-lights) · [Places](#places) · [Settings](#settings) · [Buttons](#buttons) · [Put it on your POOM](#put-it-on-your-poom) · [Questions](#questions)
 
 ## The pages
 

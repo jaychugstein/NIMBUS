@@ -11,7 +11,7 @@
 #include <math.h>
 #include <ctype.h>
 
-#define VERSION "1.0"
+#define VERSION "1.0.1"
 #define MAXP 6
 #define REFRESH_MS (15*60*1000)
 
