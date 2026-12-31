@@ -1,0 +1,8 @@
+# What's new
+
+## 1.0
+- The first release. Weather for your POOM: now, today, the next 12 hours, 3 days and 5 days.
+- The lights play the sky: blue sky and sun, drifting clouds, falling rain and snow, and a white flash for every bolt of lightning, with thunder a moment later.
+- A light show in Settings plays every sky, one after another.
+- Up to six places, from Find me, a list of 115 towns and cities, or any town you type.
+- Settings for °C or °F, the clock, sound, the lights and how bright they are.
