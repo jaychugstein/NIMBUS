@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <ctype.h>
+#include <strings.h>
 
 int wx_kind(int c){
     switch(c){
@@ -79,7 +80,21 @@ void wx_url_forecast(char *o,const place_t *p){
         "&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation"
         "&hourly=temperature_2m,weather_code,precipitation_probability,is_day"
         "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max,wind_speed_10m_max"
-        "&timezone=auto&forecast_days=%d&forecast_hours=25",p->lat,p->lon,WX_D);
+        "&minutely_15=precipitation,snowfall&forecast_minutely_15=%d"
+        "&timezone=auto&forecast_days=%d&forecast_hours=25",p->lat,p->lon,WX_Q+1,WX_D);
+}
+void wx_url_air(char *o,const place_t *p){
+    snprintf(o,WX_URL_MAX,"https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.3f&longitude=%.3f"
+        "&current=us_aqi&hourly=pm2_5,ozone,nitrogen_dioxide&past_hours=3&forecast_hours=1&timezone=auto",p->lat,p->lon);
+}
+static bool cc_is(const char *cc,const char *const *list,int n){for(int i=0;i<n;i++)if(!strcmp(cc,list[i]))return true;return false;}
+static const char *const US_CC[]={"US","PR","GU","VI","AS","MP"};
+bool wx_alerts_here(const char *cc){return !strcmp(cc,"CA")||cc_is(cc,US_CC,6);}
+void wx_url_alerts(char *o,const place_t *p){
+    if(!strcmp(p->cc,"CA"))   // Environment Canada: the warnings whose areas cover this spot, without the map shapes
+        snprintf(o,WX_URL_MAX,"https://api.weather.gc.ca/collections/weather-alerts/items?f=json&lang=en&skipGeometry=true&limit=20"
+            "&bbox=%.3f,%.3f,%.3f,%.3f&properties=alert_name_en,alert_type,risk_colour_en,alert_text_en,expiration_datetime,status_en",p->lon-0.005f,p->lat-0.005f,p->lon+0.005f,p->lat+0.005f);
+    else snprintf(o,WX_URL_MAX,"https://api.weather.gov/alerts/active?point=%.4f,%.4f",p->lat,p->lon);
 }
 void wx_url_search(char *o,const char *typed){
     char q[96];int n=0;
@@ -160,6 +175,18 @@ bool wx_parse_forecast(const char *json,wx_t *w){
         }
         w->nh=k;
     }
+    // the next 2 hours in 15 minute steps, from the step we're in now
+    {   cJSON *q=cJSON_GetObjectItem(r,"minutely_15");
+        if(cJSON_IsObject(q)){cJSON *t=cJSON_GetObjectItem(q,"time"),*pr=cJSON_GetObjectItem(q,"precipitation"),*sn=cJSON_GetObjectItem(q,"snowfall");
+            int n=cJSON_GetArraySize(t),k=0;long nowq=(((long)(w->y*13+w->mo)*32+w->d)*24+w->h)*60+w->mi/15*15;
+            for(int i=0;i<n&&k<WX_Q;i++){int y,mo,d,h,mi;cJSON *e=cJSON_GetArrayItem(t,i);
+                if(!cJSON_IsString(e)||!ptime(e->valuestring,&y,&mo,&d,&h,&mi))continue;
+                long at=(((long)(y*13+mo)*32+d)*24+h)*60+mi;if(at<nowq)continue;
+                e=cJSON_GetArrayItem(pr,i);if(!cJSON_IsNumber(e))continue;
+                if(k==0)w->q0=h*60+mi;else if((h*60+mi-w->q0-15*k+2880)%1440)break;   // steps must follow on, 15 minutes apart
+                w->qmm[k]=e->valuedouble<0?0:e->valuedouble;e=cJSON_GetArrayItem(sn,i);w->qsnow[k]=cJSON_IsNumber(e)&&e->valuedouble>0?e->valuedouble:0;k++;}
+            w->nq=k;}
+    }
     ok=true;w->ok=true;
 done:
     cJSON_Delete(r);
@@ -219,4 +246,98 @@ float wx_tonight_low(const wx_t *w){
     if(from>=until)return w->nd>1?w->dmin[1]:w->dmin[0];
     float lo=1e9f;for(int i=from;i<until;i++)if(w->htemp[i]<lo)lo=w->htemp[i];
     if(from==0&&w->temp<lo)lo=w->temp;return lo;
+}
+
+// ---------------------------------------------------------------- rain or snow in the next hour
+static bool q_wet(const wx_t *w,int i){return w->qmm[i]>=0.1f||w->qsnow[i]>=0.1f;}
+static bool q_snow(const wx_t *w,int i){return w->qsnow[i]>0&&w->qsnow[i]*7.f>=w->qmm[i];}   // 1 cm of snow is about 0.7 mm of water, or more
+const char *wx_soon(const wx_t *w,int lm,char *o){
+    if(w->nq<2)return NULL;
+    int rel[WX_Q],c=-1;for(int i=0;i<w->nq;i++){int d=((w->q0+15*i-lm)%1440+1440)%1440;if(d>720)d-=1440;rel[i]=d;if(d<=0&&d>-15)c=i;}
+    if(c<0)return NULL;   // the steps are all in the past (an old forecast) or all still to come
+    if(!q_wet(w,c)){for(int j=c+1;j<w->nq&&rel[j]<=60;j++)if(q_wet(w,j)){const char *what=q_snow(w,j)?"Snow":"Rain";int m=rel[j];
+            if(m<5)snprintf(o,32,"%s soon",what);else snprintf(o,32,"%s in %d min",what,(m+2)/5*5);return o;}
+        return NULL;}
+    for(int j=c+1;j<w->nq&&rel[j]<=60;j++)if(!q_wet(w,j)&&(j+1>=w->nq||!q_wet(w,j+1))){const char *what=q_snow(w,c)?"Snow":"Rain";int m=rel[j];
+        (void)what;if(m<5)snprintf(o,32,"Dry soon");else snprintf(o,32,"Dry in %d min",(m+2)/5*5);return o;}
+    return NULL;
+}
+
+// ---------------------------------------------------------------- air quality
+static bool avg_last(cJSON *a,int n,double *v){int m=cJSON_GetArraySize(a),k=0;double s=0;for(int i=m-1;i>=0&&k<n;i--){cJSON *e=cJSON_GetArrayItem(a,i);if(cJSON_IsNumber(e)&&isfinite(e->valuedouble)&&e->valuedouble>=0){s+=e->valuedouble;k++;}}if(k<2)return false;*v=s/k;return true;}
+bool wx_parse_air(const char *json,aq_t *a){
+    memset(a,0,sizeof *a);a->us=-1;a->aqhi=-1;
+    cJSON *r=cJSON_Parse(json);if(!r)return false;double v;
+    cJSON *cur=cJSON_GetObjectItem(r,"current"),*hr=cJSON_GetObjectItem(r,"hourly");
+    if(cJSON_IsObject(cur)&&jnum(cur,"us_aqi",&v)&&v>=0)a->us=(int)(v+0.5);
+    if(cJSON_IsObject(hr)){double pm,o3,no2;
+        // Canada's Air Quality Health Index, from 3 hour averages: ozone and nitrogen dioxide in ppb (from micrograms at 25 C), fine particles in micrograms
+        if(avg_last(cJSON_GetObjectItem(hr,"pm2_5"),3,&pm)&&avg_last(cJSON_GetObjectItem(hr,"ozone"),3,&o3)&&avg_last(cJSON_GetObjectItem(hr,"nitrogen_dioxide"),3,&no2)){
+            double x=(exp(0.000871*(no2/1.88))-1)+(exp(0.000537*(o3/1.96))-1)+(exp(0.000487*pm)-1);a->aqhi=(float)(10.0/10.4*100.0*x);}}
+    a->ok=a->us>=0||a->aqhi>=0;cJSON_Delete(r);return a->ok;
+}
+int wx_air_level(const aq_t *a,const char *cc,const char **word){   // Canada's AQHI shows as 1 to 10, then 10+ (returned as 11)
+    *word="";if(!a||!a->ok)return -1;
+    if(!strcmp(cc,"CA")&&a->aqhi>=0){int n=(int)floorf(a->aqhi+0.5f);if(n<1)n=1;if(n>10)n=11;*word=n<=3?"LOW":n<=6?"MOD":n<=10?"HIGH":"V.HIGH";return n;}
+    if(a->us<0)return -1;int u=a->us;*word=u<=50?"GOOD":u<=100?"MOD":u<=150?"POOR":u<=200?"BAD":u<=300?"V.BAD":"HAZARD";return u;
+}
+
+// ---------------------------------------------------------------- weather warnings
+static long days_civil(int y,int m,int d){y-=m<=2;long era=(y>=0?y:y-399)/400;int yoe=y-era*400;int doy=(153*(m+(m>2?-3:9))+2)/5+d-1;int doe=yoe*365+yoe/4-yoe/100+doy;return era*146097+doe-730425;}   // days since 2000-01-01
+int32_t wx_utc_now(const wx_t *w,int later){return (int32_t)(days_civil(w->y,w->mo,w->d)*1440+w->h*60+w->mi-w->utc_off/60+later);}
+// "2027-01-02T17:00:00Z", "2027-01-02T12:00:00-05:00" -> minutes since 2000 (UTC); 0 if it can't be read
+static int32_t iso_utc(const char *s){
+    if(!s)return 0;int y,mo,d,h,mi;if(!ptime(s,&y,&mo,&d,&h,&mi))return 0;
+    int32_t t=(int32_t)(days_civil(y,mo,d)*1440+h*60+mi);
+    const char *z=strchr(s,'T');if(!z)return t;z++;while(*z&&*z!='Z'&&*z!='+'&&*z!='-')z++;
+    if(*z=='+'||*z=='-'){int oh=0,om=0;if(sscanf(z+1,"%d:%d",&oh,&om)>=1){int off=oh*60+om;t+=*z=='+'?-off:off;}}
+    return t;
+}
+static void tidy(char *out,int max,const char *in){   // plain letters, one space between words, cut with ... if too long (only the start is read: what's kept is shorter)
+    static char raw[1200],tmp[1200];snprintf(raw,sizeof raw,"%s",in?in:"");for(char *c=raw;*c;c++)if(*c=='\n'||*c=='\r'||*c=='\t')*c=' ';
+    for(char *c=strstr(raw,"###");c;c=strstr(c,"###"))memset(c,' ',3);   // the weather office's end-of-message marks
+    fold(tmp,sizeof tmp,raw);int n=0;bool sp=false;
+    for(const char *s=tmp;*s;s++){char c=*s;if(c=='\n'||c=='\r'||c=='\t')c=' ';if(c==' '){if(n&&!sp)sp=true;continue;}
+        if(sp){if(n<max-1)out[n++]=' ';sp=false;}if(n>=max-1)break;out[n++]=c;}
+    out[n]=0;if((int)strlen(tmp)>n+1&&n>=max-1){int k=max-4;while(k>0&&out[k]!=' ')k--;if(k<max/2)k=max-4;strcpy(out+k,"...");}
+}
+static int sev(char c){return c=='r'?3:c=='o'?2:c=='y'?1:0;}
+static bool has_ci(const char *s,const char *w){if(!s)return false;int n=strlen(w);for(;*s;s++)if(!strncasecmp(s,w,n))return true;return false;}
+// an answer cut short (the POOM keeps the first 32 KB): keep the warnings that arrived whole
+static cJSON *salvage(const char *json){
+    const char *f=strstr(json,"\"features\"");if(!f)return NULL;f=strchr(f,'[');if(!f)return NULL;
+    int depth=0;bool str=false,esc=false;const char *last=NULL;
+    for(const char *c=f+1;*c;c++){
+        if(str){if(esc)esc=false;else if(*c=='\\')esc=true;else if(*c=='"')str=false;continue;}
+        if(*c=='"')str=true;else if(*c=='{'||*c=='[')depth++;else if(*c=='}'||*c==']'){if(depth==0)break;if(--depth==0)last=c+1;}}
+    if(!last)return NULL;
+    size_t n=last-(f+1);char *b=malloc(n+20);if(!b)return NULL;
+    memcpy(b,"{\"features\":[",13);memcpy(b+13,f+1,n);memcpy(b+13+n,"]}",3);
+    cJSON *r=cJSON_Parse(b);free(b);return r;
+}
+bool wx_parse_alerts(const char *json,const char *cc,int32_t now,alerts_t *o){
+    memset(o,0,sizeof *o);
+    cJSON *r=cJSON_Parse(json);if(!r)r=salvage(json);if(!r)return false;
+    cJSON *f=cJSON_GetObjectItem(r,"features");if(!cJSON_IsArray(f)){cJSON_Delete(r);return false;}
+    bool ca=!strcmp(cc,"CA");int m=cJSON_GetArraySize(f);
+    for(int i=0;i<m;i++){cJSON *p=cJSON_GetObjectItem(cJSON_GetArrayItem(f,i),"properties");if(!cJSON_IsObject(p))continue;
+        const char *name,*col,*text,*until;char c='g';
+        if(ca){name=js(p,"alert_name_en");col=js(p,"risk_colour_en");text=js(p,"alert_text_en");until=js(p,"expiration_datetime");
+            const char *st=js(p,"status_en");if(has_ci(st,"ended")||has_ci(st,"cancel"))continue;
+            if(col){if(has_ci(col,"red"))c='r';else if(has_ci(col,"orange"))c='o';else if(has_ci(col,"yellow"))c='y';}}
+        else{name=js(p,"event");col=js(p,"severity");text=js(p,"description");until=js(p,"ends");if(!until)until=js(p,"expires");
+            const char *st=js(p,"status"),*mt=js(p,"messageType");if((st&&strcmp(st,"Actual"))||(mt&&!strcmp(mt,"Cancel")))continue;
+            if(col){if(!strcmp(col,"Extreme"))c='r';else if(!strcmp(col,"Severe"))c='o';else if(!strcmp(col,"Moderate"))c='y';}}
+        if(!name||!*name)continue;
+        int32_t u=iso_utc(until);if(u&&now&&u<=now)continue;   // already over
+        char nm[40];tidy(nm,sizeof nm,name);if(!nm[0])continue;nm[0]=toupper((unsigned char)nm[0]);
+        int k=-1;for(int j=0;j<o->n;j++)if(!strcasecmp(o->a[j].name,nm))k=j;   // the same warning for the next area over
+        if(k>=0){if(u>o->a[k].until)o->a[k].until=u;if(sev(c)>sev(o->a[k].colour))o->a[k].colour=c;continue;}
+        alert_t a;memset(&a,0,sizeof a);snprintf(a.name,sizeof a.name,"%s",nm);a.colour=c;a.until=u;tidy(a.text,sizeof a.text,text);
+        if(o->n<WX_NAL)o->a[o->n++]=a;
+        else{int lo=0;for(int j=1;j<o->n;j++)if(sev(o->a[j].colour)<sev(o->a[lo].colour))lo=j;if(sev(c)>sev(o->a[lo].colour))o->a[lo]=a;}
+    }
+    // the most serious first
+    for(int x=0;x<o->n;x++)for(int y=x+1;y<o->n;y++)if(sev(o->a[y].colour)>sev(o->a[x].colour)){alert_t t=o->a[x];o->a[x]=o->a[y];o->a[y]=t;}
+    o->ok=true;cJSON_Delete(r);return true;
 }

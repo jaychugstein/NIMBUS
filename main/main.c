@@ -102,7 +102,7 @@ static void web_task(void *a){
         while(s_doing!=s_want){
             xSemaphoreTake(s_umx,portMAX_DELAY);s_doing=s_want;memcpy(url,s_url,sizeof url);xSemaphoreGive(s_umx);
             s_len=0;s_body[0]=0;int code=0;
-            esp_http_client_config_t c={.url=url,.event_handler=on_http,.timeout_ms=12000,.crt_bundle_attach=esp_crt_bundle_attach,.user_agent="NIMBUS/0.1",.buffer_size=2048,.buffer_size_tx=1024};
+            esp_http_client_config_t c={.url=url,.event_handler=on_http,.timeout_ms=12000,.crt_bundle_attach=esp_crt_bundle_attach,.user_agent="NIMBUS/1.2 (+https://github.com/jaychugstein/NIMBUS)",.buffer_size=2048,.buffer_size_tx=1024};
             esp_http_client_handle_t h=esp_http_client_init(&c);bool ok=false;
             if(h){if(esp_http_client_perform(h)==ESP_OK){code=esp_http_client_get_status_code(h);ok=s_len>0;}esp_http_client_cleanup(h);}
             xSemaphoreTake(s_umx,portMAX_DELAY);if(s_doing==s_want){s_code=code;s_web=ok?WEB_OK:WEB_FAIL;}xSemaphoreGive(s_umx);   // a newer request came in meanwhile: go round again

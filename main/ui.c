@@ -12,7 +12,7 @@
 #include <math.h>
 #include <ctype.h>
 
-#define VERSION "1.1"
+#define VERSION "1.2"
 #define MAXP 6
 #define REFRESH_MS (15*60*1000)
 
@@ -21,6 +21,7 @@ typedef struct {
     uint32_t magic; uint8_t ver;
     uint8_t f, clock24, snd, lights, bright, dim, units_set;
     uint8_t np, cur;
+    uint8_t noalerts;   // 1: no weather warnings (sits in what used to be padding, so older saves still load)
     place_t pl[MAXP];
 } set_t;
 #define MAGIC 0x54534350   // "PCST"
@@ -36,14 +37,23 @@ static wx_t W[MAXP];static uint32_t W_at[MAXP];static bool W_have[MAXP],W_old[MA
 static uint32_t W_try[MAXP];static int W_fails[MAXP];
 static const wx_t *cw(void){return SV.np&&W_have[SV.cur]?&W[SV.cur]:NULL;}
 static void keep_last(void){if(SV.np&&W_have[SV.cur])p_save("wx",&W[SV.cur],sizeof(wx_t));}
+// air quality and weather warnings, for each place (only ever fetched while that place is showing)
+static aq_t A[MAXP];static uint32_t A_at[MAXP],A_try[MAXP];
+static alerts_t AL[MAXP];static uint32_t AL_at[MAXP],AL_try[MAXP];static uint8_t AL_heard[MAXP];   // AL_heard: how many warnings the chime has already told you about
+#define AIR_MS (60*60*1000)
+#define ALERT_MS (10*60*1000)
+static bool alerts_on(int i){return !SV.noalerts&&i<SV.np&&wx_alerts_here(SV.pl[i].cc);}
+static void extras_reset(int i){memset(&A[i],0,sizeof A[i]);A_at[i]=A_try[i]=0;memset(&AL[i],0,sizeof AL[i]);AL_at[i]=AL_try[i]=0;AL_heard[i]=0;}
 
 // ---------------------------------------------------------------- screens
 enum { S_TITLE, S_JOIN, S_SCAN, S_WIFI, S_KEYS, S_NOWIFI, S_WHERE, S_GROUP, S_SPOT, S_FIND, S_RESULTS, S_AUTO, S_AUTOOK, S_NOFIND,
        S_WX, S_MENU, S_PLACES, S_POPT, S_ABOUT, S_LEAVE, S_FULL, S_SHOW };
-enum { P_NOW, P_TODAY, P_HOURS, P_3DAY, P_5DAY, P_N };
+enum { P_NOW, P_TODAY, P_HOURS, P_3DAY, P_5DAY, P_ALERT, P_N };
 static int scr=S_TITLE,sel,page;static uint32_t now,in_at;   // in_at: when this screen opened
 static bool from_menu,first_run,title_saved;
 static uint32_t in(void){return now-in_at;}
+static const alerts_t *cal(void){return SV.np&&alerts_on(SV.cur)&&AL[SV.cur].ok&&AL[SV.cur].n&&now-AL_at[SV.cur]<3*ALERT_MS+60000?&AL[SV.cur]:NULL;}   // warnings older than half an hour aren't shown
+static void say(const char *s);
 // after the title: the weather, or on the very first start, setting up
 static void after_title(void);
 static void go(int s,int i){scr=s;sel=i;in_at=now;}
@@ -62,6 +72,7 @@ static void s_oops(void){static const note_t n[]={{520,90},{0,40},{440,160}};pla
 static void s_thunder(int strength){qn=qi=0;q_until=0;int total=500+strength*350;for(int t=0;t<total;){int ms=18+p_rand()%30;int hz=55+p_rand()%(70+strength*25);add(hz,ms);t+=ms;if(p_rand()%6==0){add(0,25);t+=25;}}}
 static void s_drop(void){static const note_t n[]={{3100,5},{0,12},{2300,6}};play(n,3);}
 static void s_whistle(void){qn=qi=0;q_until=0;for(int i=0;i<18;i++){float a=i/17.f;add((int)(950+520*sinf(a*3.14159f)+60*sinf(i*1.7f)),34);}}
+static void s_warn(void){static const note_t n[]={{1568,70},{0,50},{1568,70},{0,50},{1047,110},{1319,200}};play(n,6);}   // a new weather warning
 static void s_chirp(void){static const note_t n[]={{3300,22},{3900,26},{0,40},{3500,18},{4100,30}};play(n,5);}
 
 // ---------------------------------------------------------------- text helpers
@@ -78,7 +89,7 @@ static bool day_now(const wx_t *w,int idx){if(W_old[idx]||now-W_at[idx]<10*60000
     if(w->rise[0]<0||w->set[0]<0)return w->is_day;return m>=w->rise[0]&&m<w->set[0];}
 
 // rolling text: split into lines that fit a width (Tiny5)
-#define WRAP_MAX 40
+#define WRAP_MAX 48
 static void wrap_into(const char *s,int width,char (*wl)[40],int *np){int wn=0;char cur[40]="";int cl=0;
     while(*s&&wn<WRAP_MAX){while(*s==' ')s++;if(!*s)break;const char *e=s;while(*e&&*e!=' ')e++;int L=e-s;if(L>38)L=38;
         char t[80];if(cl){snprintf(t,sizeof t,"%s %.*s",cur,L,s);}else snprintf(t,sizeof t,"%.*s",L,s);
@@ -134,23 +145,26 @@ static void key_draw_(char q,int x,int y,int w,int h,bool on){int c=on?0:1;if(on
     else{char s[2]={q,0};S(s,cx-(Sw(s)>>1),cy-2,c);}}
 
 // ---------------------------------------------------------------- places and fetching
-enum{J_NONE,J_WX,J_FIND,J_AUTO,J_SUGGEST};static int job,job_place,auto_try;
+enum{J_NONE,J_WX,J_FIND,J_AUTO,J_SUGGEST,J_AIR,J_ALERT};static int job,job_place,auto_try;
 static place_t found[6];static int nfound;static place_t autop;static int grp;
 // towns in the country you're already using come first: your places, or where Find me guessed
 static void bias(place_t *p,int n){const char *cc=SV.np?SV.pl[SV.cur].cc:autop.cc;if(!cc[0])return;
     place_t t[6];int k=0;for(int i=0;i<n;i++)if(!strcmp(p[i].cc,cc))t[k++]=p[i];for(int i=0;i<n;i++)if(strcmp(p[i].cc,cc))t[k++]=p[i];memcpy(p,t,n*sizeof *p);}
 static void fetch(int i){if(job!=J_NONE||p_net()!=NET_UP)return;char u[WX_URL_MAX];wx_url_forecast(u,&SV.pl[i]);p_get(u);job=J_WX;job_place=i;W_try[i]=now;}
+static void fetch_air(int i){char u[WX_URL_MAX];wx_url_air(u,&SV.pl[i]);p_get(u);job=J_AIR;job_place=i;A_try[i]=now;}
+static void fetch_alerts(int i){char u[WX_URL_MAX];wx_url_alerts(u,&SV.pl[i]);p_get(u);job=J_ALERT;job_place=i;AL_try[i]=now;}
 static void find_town(void){char u[WX_URL_MAX];wx_url_search(u,town);p_get(u);job=J_FIND;go(S_FIND,0);}
 static void find_me(void){auto_try=0;p_get(WX_AUTO_URL[0]);job=J_AUTO;go(S_AUTO,0);}
 static void add_place(const place_t *p){
     for(int i=0;i<SV.np;i++)if(!strcmp(SV.pl[i].name,p->name)&&fabsf(SV.pl[i].lat-p->lat)<0.05f&&fabsf(SV.pl[i].lon-p->lon)<0.05f){SV.cur=i;goto done;}   // already there
     if(SV.np>=MAXP){go(S_FULL,0);return;}
-    SV.pl[SV.np]=*p;SV.cur=SV.np++;W_have[SV.cur]=false;W_old[SV.cur]=false;W_fails[SV.cur]=0;
+    SV.pl[SV.np]=*p;SV.cur=SV.np++;W_have[SV.cur]=false;W_old[SV.cur]=false;W_fails[SV.cur]=0;extras_reset(SV.cur);
     if(!SV.units_set&&p->cc[0]){SV.f=wx_fahrenheit_country(p->cc);SV.units_set=1;}   // the first place picks °C or °F; Settings can change it
 done:
     save();from_menu=false;page=P_NOW;go(S_WX,0);fetch(SV.cur);
 }
-static void remove_place(int i){if(i<0||i>=SV.np)return;for(int k=i;k<SV.np-1;k++){SV.pl[k]=SV.pl[k+1];W[k]=W[k+1];W_at[k]=W_at[k+1];W_have[k]=W_have[k+1];W_old[k]=W_old[k+1];W_try[k]=W_try[k+1];W_fails[k]=W_fails[k+1];}
+static void remove_place(int i){if(i<0||i>=SV.np)return;for(int k=i;k<SV.np-1;k++){SV.pl[k]=SV.pl[k+1];W[k]=W[k+1];W_at[k]=W_at[k+1];W_have[k]=W_have[k+1];W_old[k]=W_old[k+1];W_try[k]=W_try[k+1];W_fails[k]=W_fails[k+1];
+        A[k]=A[k+1];A_at[k]=A_at[k+1];A_try[k]=A_try[k+1];AL[k]=AL[k+1];AL_at[k]=AL_at[k+1];AL_try[k]=AL_try[k+1];AL_heard[k]=AL_heard[k+1];}
     SV.np--;if(SV.cur>=SV.np)SV.cur=SV.np?SV.np-1:0;save();}
 static void job_poll(void){
     if(job==J_NONE)return;const char *b;int code;int st=p_got(&b,&code);if(st==WEB_BUSY||st==WEB_IDLE)return;
@@ -158,6 +172,13 @@ static void job_poll(void){
     if(j==J_WX){int i=job_place;if(i>=SV.np)return;wx_t t;
         if(ok&&wx_parse_forecast(b,&t)){W[i]=t;W_at[i]=now;bool first=!W_have[i]||W_old[i];W_have[i]=true;W_old[i]=false;W_fails[i]=0;if(i==SV.cur){keep_last();if(first&&scr==S_WX&&page==P_NOW)s_ready();}}
         else W_fails[i]++;}
+    else if(j==J_AIR){int i=job_place;if(i>=SV.np)return;aq_t a;if(ok&&wx_parse_air(b,&a)){A[i]=a;A_at[i]=now;}}
+    else if(j==J_ALERT){int i=job_place;if(i>=SV.np||!W_have[i])return;alerts_t t;
+        if(ok&&wx_parse_alerts(b,SV.pl[i].cc,wx_utc_now(&W[i],(int)((now-W_at[i])/60000)),&t)){
+            bool fresh=false;for(int x=0;x<t.n;x++){bool was=false;for(int y=0;y<AL[i].n&&AL[i].ok;y++)if(!strcmp(AL[i].a[y].name,t.a[x].name))was=true;if(!was)fresh=true;}
+            AL[i]=t;AL_at[i]=now;
+            if(fresh&&i==SV.cur&&scr==S_WX){s_warn();say(t.n>1?"WEATHER WARNINGS":"WEATHER WARNING");}   // a warning you haven't been told about yet
+            AL_heard[i]=t.n;}}
     else if(j==J_FIND){if(scr!=S_FIND)return;int n=ok?wx_parse_search(b,found,6):-1;
         if(n>0){bias(found,n);nfound=n;go(S_RESULTS,0);}else{kb.msg=n==0?"NO TOWN BY THAT NAME":"COULDN'T SEARCH. TRY AGAIN";go(S_NOFIND,n==0?0:1);s_oops();}}
     else if(j==J_SUGGEST){if(scr!=S_KEYS||kb.k!=KB_TOWN||strcmp(sug_q,town))return;   // an old search: a newer one is on its way
@@ -175,7 +196,11 @@ static void keep_fresh(void){   // the shown place every 15 minutes; after a mis
     if(!W_have[i]||W_old[i]){if(!W_try[i]||now-W_try[i]>(W_fails[i]?wait:0))fetch(i);}
     else if(now-last>=wait)fetch(i);
     if(job!=J_NONE)return;
-    // the shown place is fresh: get the others ready too, one at a time, so switching places is instant
+    // the shown place is fresh: its air quality every hour and its warnings every 10 minutes (after a miss, again in 5 and 3 minutes)
+    if(W_have[i]&&!W_old[i]){
+        if((!A_at[i]||now-A_at[i]>=AIR_MS)&&(!A_try[i]||now-A_try[i]>=(A_at[i]&&A_try[i]<=A_at[i]?0u:300000u))){fetch_air(i);return;}
+        if(alerts_on(i)&&(!AL_at[i]||now-AL_at[i]>=ALERT_MS)&&(!AL_try[i]||now-AL_try[i]>=(AL_at[i]&&AL_try[i]<=AL_at[i]?0u:180000u))){fetch_alerts(i);return;}}
+    // then get the others ready too, one at a time, so switching places is instant
     for(int j=0;j<SV.np;j++){if(j==i)continue;
         uint32_t wj=W_fails[j]?(uint32_t)(60000<<(W_fails[j]>4?4:W_fails[j]-1)):REFRESH_MS;if(wj>600000&&W_fails[j])wj=600000;
         bool due=!W_have[j]||W_old[j]?(!W_try[j]||now-W_try[j]>(W_fails[j]?wj:30000)):(now-(W_fails[j]?W_try[j]:W_at[j])>=wj);
@@ -219,6 +244,7 @@ static void ambience(void){
 
 // ---------------------------------------------------------------- lights
 static uint8_t LED[9][3];
+static int al_i;   // which warning the warnings page is showing
 static void rgb(int i,float r,float g,float b){LED[i][0]=r<0?0:r>255?255:(int)r;LED[i][1]=g<0?0:g>255?255:(int)g;LED[i][2]=b<0?0:b>255?255:(int)b;}
 static void mix(int i,float r,float g,float b,float a){if(a<=0)return;if(a>1)a=1;rgb(i,LED[i][0]*(1-a)+r*a,LED[i][1]*(1-a)+g*a,LED[i][2]*(1-a)+b*a);}
 // the 6 under the arrows: 0 at the top, 1 and 2 under it, 3, 4 and 5 along the bottom
@@ -273,6 +299,11 @@ static void lights(void){
         else sky_lights(k,day,w->wind,t);
         float c[3];temp_colour(w->temp,c);float br[3]={.55f,1.f,.75f};
         for(int i=0;i<3;i++){float b=br[i]*(.8f+.2f*sinf(t*1.6f+i));rgb(6+i,c[0]*b,c[1]*b,c[2]*b);}
+        const alerts_t *al=cal();
+        if(al&&(page==P_NOW||page==P_ALERT)){   // a weather warning: the 3 by the buttons breathe its colour, slowly
+            const alert_t *a=&al->a[page==P_ALERT&&al_i<al->n?al_i:0];
+            float wc[3]={150,150,170};if(a->colour=='r'){wc[0]=255;wc[1]=18;wc[2]=8;}else if(a->colour=='o'){wc[0]=255;wc[1]=105;wc[2]=0;}else if(a->colour=='y'){wc[0]=255;wc[1]=200;wc[2]=0;}
+            float b=.3f+.7f*(.5f+.5f*sinf(t*2.0f));for(int i=0;i<3;i++){float bb=b*(i==1?1.f:.75f);rgb(6+i,wc[0]*bb,wc[1]*bb,wc[2]*bb);}}
         int fl=flash_level();if(fl){float a=fl/3.f;for(int i=0;i<9;i++)mix(i,255,250,235,a);}
     }else{   // setting up: a calm blue breath, brighter while waiting on the network
         bool busy=scr==S_JOIN||scr==S_SCAN||scr==S_FIND||scr==S_AUTO;
@@ -306,6 +337,7 @@ static const char *G_FLAKE[7]={"#..#..#",".#.#.#.","..###..","#######","..###.."
 static const char *G_DROP5[5]={"..#..",".###.","#####","#####",".###."};
 static const char *G_FLAKE5[5]={"#.#.#",".###.","#####",".###.","#.#.#"};
 static const char *G_UP[3]={"..#..",".###.","#####"};
+static const char *G_WARN[8]={"....#....","...#.#...","..#.#.#..","..#.#.#..",".#..#..#.",".#.....#.","#...#...#","#########"};
 static const char *G_DOWN[3]={"#####",".###.","..#.."};
 // a reading with its picture in front, centred on cx
 static void stat(const char *const *g,int gw,const char *v,int cx,int y){int w=gw+3+Sw(v);int x=cx-w/2;glyph(g,7,x,y,"stat icon");S(v,x+gw+3,y+1,1);}
@@ -328,7 +360,13 @@ static void page_now(void){
     else{Sr(a,124,16,1);Sr(b,124,28,1);glyph(G_UP,3,124-Sw(a)-8,17,"up");glyph(G_DOWN,3,124-Sw(b)-8,29,"down");}   // a long temperature: the high and low go small
     // what it's doing, in words: "Light snow"
     char wd[40];snprintf(wd,sizeof wd,"%s",wx_word(w->code,day));for(int i=1;wd[i];i++)wd[i]=tolower((unsigned char)wd[i]);
-    J(fit(wd,120,true),4,39,1,1);
+    // it takes turns with rain or snow in the next hour, and any weather warning, about 3 seconds each
+    char soon[32];const char *sl=wx_soon(w,local_min(w,SV.cur),soon);const alerts_t *al=cal();
+    int nt=1+(sl?1:0)+(al?al->n:0),turn=nt>1?(int)((now/3200)%nt):0;
+    if(turn==0)J(fit(wd,120,true),4,39,1,1);
+    else if(sl&&turn==1){if(!strncmp(sl,"Dry",3))J(sl,4,39,1,1);else{bool fl2=!strncmp(sl,"Snow",4);glyph(fl2?G_FLAKE:G_DROP,7,4,41,"soon icon");J(fit(sl,120-(fl2?7:5)-5,true),4+(fl2?7:5)+5,39,1,1);}}
+    else{const alert_t *a=&al->a[turn-1-(sl?1:0)];glyph(G_WARN,8,4,40,"warn icon");
+        if(Jw(a->name,1)<=106)J(a->name,18,39,1,1);else{char u[40];snprintf(u,sizeof u,"%s",a->name);upper(u);S(fit(u,106,false),18,42,1);}}   // a long name goes small, so none of it is lost
     hline(3,124,52,1);
     char v[24];
     tstr(a,w->feels);stat(G_THERMO,3,a,22,54);
@@ -349,8 +387,9 @@ static void page_today(void){
     title("Today",t);
     tstr(a,w->feels);tile(23,13,"FEELS",a,NULL);
     int wk=wx_round(wx_w_show(w->wind,SV.f)),gk=wx_round(wx_w_show(w->gust,SV.f));
-    snprintf(v,sizeof v,"%d",wk);tile(64,13,SV.f?"WIND MPH":"WIND KM/H",v,wk?wx_compass(w->wdir):"");
-    snprintf(v,sizeof v,"%d",gk>wk?gk:wk);tile(105,13,"GUSTS",v,NULL);
+    char gl[20];bool gusty=gk>=wk+10;snprintf(gl,sizeof gl,"GUSTS %d",gk);   // a gusty day: the label takes turns with the gusts
+    snprintf(v,sizeof v,"%d",wk);tile(64,13,gusty&&(now/2600)%2?gl:SV.f?"WIND MPH":"WIND KM/H",v,wk?wx_compass(w->wdir):"");
+    {const char *aw;int q=wx_air_level(&A[SV.cur],SV.pl[SV.cur].cc,&aw);if(q>=0){if(!strcmp(SV.pl[SV.cur].cc,"CA")&&q>10)strcpy(v,"10+");else snprintf(v,sizeof v,"%d",q);tile(105,13,"AIR",v,aw);}else tile(105,13,"AIR","-",NULL);}
     int k=wx_kind(w->dcode[0]);snprintf(v,sizeof v,"%d%%",w->dpop[0]<0?0:w->dpop[0]);tile(23,33,wx_cold_kind(k)||w->dmax[0]<0?"SNOW":"RAIN",v,NULL);
     if(w->hum>=0)snprintf(v,sizeof v,"%d%%",w->hum);else strcpy(v,"-");tile(64,33,"HUMIDITY",v,NULL);
     if(w->uv[0]>=0){int u=wx_round(w->uv[0]);snprintf(v,sizeof v,"%d",u);tile(105,33,"UV",v,u<3?"LOW":u<6?"MOD":u<8?"HIGH":u<11?"V.HIGH":"EXTREME");}else tile(105,33,"UV","-",NULL);
@@ -412,23 +451,56 @@ static void page_5day(void){
         tstr(t,w->dmin[i]);S(t,cx-Sw(t)/2,49,1);
         int p=w->dpop[i];if(p<0)p=0;snprintf(t,sizeof t,"%d%%",p);S(t,cx-Sw(t)/2,56,1);}
 }
-static const char *PAGE_NAME[P_N]={"NOW","TODAY","HOURS","3 DAYS","5 DAYS"};
+// warnings: the name as the weather office issued it, how serious and until when, then its own words rolling up
+static uint32_t al_at,al_for_at;static char al_l[WRAP_MAX][40];static int al_n;static const char *al_for;static int al_for_i=-1;
+static void page_alert(void){
+    const alerts_t *al=cal();const wx_t *w=cw();if(!al||!w){page=P_NOW;return;}
+    if(al_i>=al->n){al_i=0;al_at=now;}const alert_t *a=&al->a[al_i];
+    char st[12]="";if(al->n>1)snprintf(st,sizeof st,"%d OF %d",al_i+1,al->n);title(al->n>1?"Warnings":"Warning",st);
+    // the name in big letters on one line, or two; when even two won't hold it, in small capitals
+    char l1[40],l2[40]="";bool small=false;snprintf(l1,sizeof l1,"%s",a->name);
+    if(Jw(l1,1)>120){int cut=-1;for(int i=1;l1[i];i++)if(l1[i]==' '){char t[40];snprintf(t,sizeof t,"%.*s",i,l1);if(Jw(t,1)<=120)cut=i;}
+        if(cut>0&&Jw(a->name+cut+1,1)<=120){snprintf(l2,sizeof l2,"%s",a->name+cut+1);l1[cut]=0;}else small=true;}
+    int yi;
+    if(small){char u[40];snprintf(u,sizeof u,"%s",a->name);upper(u);static char wl[WRAP_MAX][40];int wn;wrap_into(u,120,wl,&wn);if(wn>2)wn=2;for(int i=0;i<wn;i++)S(wl[i],4,14+i*8,1);yi=14+wn*8+2;}
+    else{J(l1,4,13,1,1);if(l2[0])J(l2,4,25,1,1);yi=l2[0]?39:27;}
+    // how serious (its colour) and until when, in the place's own time
+    static const char *CW[4]={"","YELLOW","ORANGE","RED"};int sv=a->colour=='r'?3:a->colour=='o'?2:a->colour=='y'?1:0;
+    char info[48],until[24]="";
+    if(a->until){int32_t lm=a->until+w->utc_off/60;int dd=(int)((lm/1440)%7);int dow=(6+dd)%7;   // 2000-01-01 was a Saturday
+        int32_t nowu=wx_utc_now(w,(int)((now-W_at[SV.cur])/60000));char c[12];clock_str(c,(int)(((lm%1440)+1440)%1440));
+        if(a->until-nowu<18*60)snprintf(until,sizeof until,"UNTIL %s",c);else snprintf(until,sizeof until,"UNTIL %s %s",WX_DAY3[dow],c);}
+    snprintf(info,sizeof info,"%s%s%s",sv?CW[sv]:"",sv&&until[0]?"  ":"",until);if(!info[0])strcpy(info,"IN FORCE NOW");
+    S(fit(info,120,false),4,yi,1);int yr=yi+8;hline(3,124,yr,1);
+    // its words roll up slowly, then the next warning
+    if(al_for!=a->text||al_for_i!=al_i||al_for_at!=AL_at[SV.cur]){wrap_into(a->text[0]?a->text:"NO DETAILS WERE GIVEN.",118,al_l,&al_n);al_for=a->text;al_for_i=al_i;al_for_at=AL_at[SV.cur];}
+    int top=yr+3,rows=(61-top+2)/8,h=rows*8-1;int over=al_n*8-rows*8;if(over<0)over=0;   // whole lines only, so it never looks cut while it waits
+    uint32_t t=now-al_at;int off=t<2500?0:(int)((t-2500)/90);if(off>over)off=over;
+    uint32_t done_at=2500+(uint32_t)over*90+3000;if(al->n>1&&t>done_at){al_i=(al_i+1)%al->n;al_at=now;}
+    else if(al->n==1&&t>done_at+1500)al_at=now;   // one warning: start its words again from the top
+    clip_on(3,top,122,h);for(int i=0;i<al_n;i++){int y=top+i*8-off;if(y+7<top||y>=top+h)continue;S(al_l[i],4,y,1);}clip_off();
+}
+static const char *PAGE_NAME[P_N]={"NOW","TODAY","HOURS","3 DAYS","5 DAYS","WARNINGS"};
+static const int PAGE_ORDER[P_N]={P_NOW,P_ALERT,P_TODAY,P_HOURS,P_3DAY,P_5DAY};   // the warnings page is only there while there's a warning
+static int next_page(int p,int d){int k=0;for(int i=0;i<P_N;i++)if(PAGE_ORDER[i]==p)k=i;
+    for(int n=0;n<P_N;n++){k=(k+d+P_N)%P_N;if(PAGE_ORDER[k]!=P_ALERT||cal())return PAGE_ORDER[k];}return P_NOW;}
 static uint32_t toast_at;static char toast[40];
 static void say(const char *s){snprintf(toast,sizeof toast,"%s",s);toast_at=now;}
 static void draw_wx(void){
-    switch(page){case P_NOW:page_now();break;case P_TODAY:page_today();break;case P_HOURS:page_hours();break;case P_3DAY:page_3day();break;default:page_5day();break;}
+    if(page==P_ALERT&&!cal())page=P_NOW;   // the warning ended
+    switch(page){case P_NOW:page_now();break;case P_TODAY:page_today();break;case P_HOURS:page_hours();break;case P_3DAY:page_3day();break;case P_ALERT:page_alert();break;default:page_5day();break;}
     // a short note (the page or place you switched to) shows in a bright band across the top for a moment
     if(toast_at&&now-toast_at<1300){box(2,2,124,10,0);card(3,2,122,8,1,1);const char *t=fit(toast,116,false);S(t,64-Sw(t)/2,3,0);}
 }
 
 // ---------------------------------------------------------------- menu
-enum{M_PLACES,M_UNITS,M_CLOCK,M_SOUND,M_LIGHTS,M_BRIGHT,M_SHOW,M_SCREEN,M_WIFI,M_NOW,M_ABOUT,M_N};
-static const char *MENU_N[M_N]={"Places","Units","Clock","Sound","Lights","Brightness","Light show","Screen","Wi-Fi","Update now","About"};
-static const char *MENU_H[M_N]={"Add, pick or remove places","Celsius or Fahrenheit","12 or 24 hour clock","Thunder, rain and clicks","The lights show the weather","How bright the lights are","Every sky, in the lights","Dims after 2 minutes alone","Pick another network","Get the latest weather now","Who made it, where it's from"};
+enum{M_PLACES,M_UNITS,M_CLOCK,M_SOUND,M_LIGHTS,M_BRIGHT,M_SHOW,M_ALERTS,M_SCREEN,M_WIFI,M_NOW,M_ABOUT,M_N};
+static const char *MENU_N[M_N]={"Places","Units","Clock","Sound","Lights","Brightness","Light show","Warnings","Screen","Wi-Fi","Update now","About"};
+static const char *MENU_H[M_N]={"Add, pick or remove places","Celsius or Fahrenheit","12 or 24 hour clock","Thunder, rain and clicks","The lights show the weather","How bright the lights are","Every sky, in the lights","Weather warnings, Canada and US","Dims after 2 minutes alone","Pick another network","Get the latest weather now","Who made it, where it's from"};
 static char menu_v[M_N][24];
 static void build_menu(void){static const char *B[3]={"Low","Medium","High"};
     snprintf(menu_v[M_PLACES],24,"%d",SV.np);strcpy(menu_v[M_UNITS],SV.f?"`F":"`C");strcpy(menu_v[M_CLOCK],SV.clock24?"24 hour":"12 hour");strcpy(menu_v[M_SOUND],SV.snd?"On":"Off");
-    strcpy(menu_v[M_LIGHTS],SV.lights?"Off":"On");strcpy(menu_v[M_BRIGHT],B[SV.bright<3?SV.bright:1]);strcpy(menu_v[M_SCREEN],SV.dim?"Dims":"Bright");
+    strcpy(menu_v[M_LIGHTS],SV.lights?"Off":"On");strcpy(menu_v[M_BRIGHT],B[SV.bright<3?SV.bright:1]);strcpy(menu_v[M_SCREEN],SV.dim?"Dims":"Bright");strcpy(menu_v[M_ALERTS],SV.noalerts?"Off":"On");
     snprintf(menu_v[M_WIFI],24,"%s",p_net()==NET_UP?wifi:"Not joined");menu_v[M_NOW][0]=0;menu_v[M_ABOUT][0]=0;menu_v[M_SHOW][0]=0;
     list_n=M_N;for(int i=0;i<M_N;i++){list_items[i]=MENU_N[i];list_vals[i]=menu_v[i];}}
 static char pnames[MAXP+1][32];
@@ -463,6 +535,7 @@ static void choose(void){int i=sel;
         case M_LIGHTS:SV.lights^=1;s_tick();break;
         case M_BRIGHT:SV.bright=(SV.bright+1)%3;s_tick();break;
         case M_SCREEN:SV.dim^=1;s_tick();break;
+        case M_ALERTS:SV.noalerts^=1;s_tick();for(int q=0;q<MAXP;q++){AL_at[q]=AL_try[q]=0;AL[q].ok=false;}break;
         case M_WIFI:s_pick();from_menu=true;scan();break;
         case M_NOW:s_pick();if(SV.np){W_fails[SV.cur]=0;fetch(SV.cur);}page=P_NOW;go(S_WX,0);say(p_net()==NET_UP?"UPDATING":"NO WI-FI");break;
         case M_ABOUT:s_pick();about_top=0;go(S_ABOUT,0);break;
@@ -531,7 +604,7 @@ static void press(int k){
     case S_WX:
         if(k==K_A){s_pick();go(S_MENU,0);break;}
         if(k==K_B){s_back();go(S_LEAVE,0);break;}
-        if(k==K_L||k==K_R){page=(page+(k==K_R?1:P_N-1))%P_N;s_page();amb_at=0;say(PAGE_NAME[page]);toast_at=now;break;}
+        if(k==K_L||k==K_R){page=next_page(page,k==K_R?1:-1);s_page();amb_at=0;say(PAGE_NAME[page]);toast_at=now;al_at=now;al_i=0;break;}
         if(mv&&SV.np>1){SV.cur=(SV.cur+mv+SV.np)%SV.np;save();s_page();char t[40];snprintf(t,sizeof t,"%d OF %d  %s",SV.cur+1,SV.np,SV.pl[SV.cur].name);upper(t);say(fit(t,110,false));
             amb_at=0;next_strike=0;if(!W_have[SV.cur]||now-W_at[SV.cur]>REFRESH_MS)fetch(SV.cur);}
         break;
@@ -584,7 +657,7 @@ static void draw(void){
         char r[48];snprintf(r,sizeof r,"%s%s%s",SV.pl[popt_i].region,SV.pl[popt_i].region[0]&&SV.pl[popt_i].cc[0]?" ":"",SV.pl[popt_i].cc);upper(r);Sm(fit(r,118,false),46,1);break;}
     case S_MENU:build_list();title("Settings",NULL);list(13,3,true);{char h[64];snprintf(h,sizeof h,"%s",MENU_H[sel<M_N?sel:0]);upper(h);Sm(fit(h,120,false),55,1);}break;
     case S_ABOUT:{title("About",NULL);
-        if(!about_n){char t[600];snprintf(t,sizeof t,"NIMBUS %s BY JAY CHUGSTEIN. WEATHER DATA BY OPEN-METEO.COM (CC BY 4.0). TOWN SEARCH BY OPEN-METEO, WITH PLACE NAMES FROM GEONAMES.ORG (CC BY 4.0). FIND ME ASKS IPAPI.CO, IPWHO.IS OR IP-API.COM WHERE YOUR INTERNET ADDRESS IS, SO IT CAN BE A FEW TOWNS OFF. YOUR PLACES, SETTINGS AND THE LAST FORECAST STAY ON YOUR POOM.",VERSION);
+        if(!about_n){char t[1000];snprintf(t,sizeof t,"NIMBUS %s BY JAY CHUGSTEIN. WEATHER DATA BY OPEN-METEO.COM (CC BY 4.0). TOWN SEARCH BY OPEN-METEO, WITH PLACE NAMES FROM GEONAMES.ORG (CC BY 4.0). FIND ME ASKS IPAPI.CO, IPWHO.IS OR IP-API.COM WHERE YOUR INTERNET ADDRESS IS, SO IT CAN BE A FEW TOWNS OFF. AIR QUALITY BY OPEN-METEO.COM: CONTAINS MODIFIED COPERNICUS ATMOSPHERE MONITORING SERVICE INFORMATION 2027 (CAMS ENSEMBLE). NEITHER THE EUROPEAN COMMISSION NOR ECMWF IS RESPONSIBLE FOR ANY USE OF IT. WARNINGS IN CANADA: DATA SOURCE: ENVIRONMENT AND CLIMATE CHANGE CANADA. WARNINGS IN THE US: THE NATIONAL WEATHER SERVICE. NIMBUS ISN'T ENDORSED BY ANY OF THEM. YOUR PLACES, SETTINGS AND THE LAST FORECAST STAY ON YOUR POOM.",VERSION);
             wrap_into(t,114,about_l,&about_n);}
         int top=about_top;if(top>about_n-6)top=about_n-6;if(top<0)top=0;
         for(int i=0;i<6&&top+i<about_n;i++)S(about_l[top+i],4,14+i*8,1);
@@ -610,6 +683,7 @@ static void after_title(void){if(SV.np){page=P_NOW;go(S_WX,0);}else if(p_net()==
 void ui_start(void){
     now=p_ms();last=now;
     memset(W_have,0,sizeof W_have);memset(W_old,0,sizeof W_old);memset(W_fails,0,sizeof W_fails);memset(W_try,0,sizeof W_try);memset(W_at,0,sizeof W_at);
+    for(int q=0;q<MAXP;q++)extras_reset(q);al_at=0;al_i=0;al_for=NULL;al_for_i=-1;
     job=J_NONE;page=P_NOW;from_menu=false;next_strike=strike_at=0;thunder_due=false;qn=qi=0;amb_at=0;
     dimmed=false;idle_ms=0;toast_at=0;pw[0]=0;nnets=0;prev_keys=0;hold_ms=chord_ms=0;wifi[0]=0;rejoin_at=0;
     if(!load())defaults();

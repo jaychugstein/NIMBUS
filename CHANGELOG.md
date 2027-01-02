@@ -1,5 +1,11 @@
 # What's new
 
+## 1.2
+- Rain in the next hour. When rain or snow is about to start, the NOW page says so, like "Rain in 30 min". When it's about to stop, it says "Dry in 45 min".
+- Air quality on the TODAY page, where gusts used to be: Canada's AQHI in Canada, the US AQI everywhere else. Gusts now take turns with the wind's label on a gusty day.
+- Weather warnings in Canada and the US, from Environment Canada and the National Weather Service. A WARNINGS page shows each one with its colour, until when, and the weather office's own words rolling up. The NOW page mentions it too, the lights by the buttons breathe its colour, and a new warning plays a little alarm.
+- Warnings can be switched off in Settings.
+
 ## 1.1
 - Town names fill in as you type. After three letters, matching towns show under the keys, with towns in your own country first. Left and Right flip through them, and A adds one.
 - When Find me guesses the wrong town, B takes you straight to typing yours.

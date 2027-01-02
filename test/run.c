@@ -13,7 +13,9 @@ void ui_test_add(const place_t *p);
 #include <math.h>
 
 // ---------------------------------------------------------------- made-up weather
-typedef struct{const char *name;int code,isday;float temp,feels,wind,gust;int hum;int y,mo,d,h,mi;int dcode[6];float dmax[6],dmin[6];int dpop[6];int rise,set;float uv;int hcode;int utc;}scen_t;
+typedef struct{const char *name;const char *alname,*altext;char alcol;int alhours;}mal_t;
+typedef struct{const char *name;int code,isday;float temp,feels,wind,gust;int hum;int y,mo,d,h,mi;int dcode[6];float dmax[6],dmin[6];int dpop[6];int rise,set;float uv;int hcode;int utc;
+    int q[9];int qsnow;int us;float pm,o3,no2;int nal;mal_t al[4];}scen_t;
 static scen_t SC;
 static int http_code=200;static bool web_dead,auto_dead[3],bad_json,by_place,toronto_guess;
 static char *json_forecast(const scen_t *s){
@@ -41,17 +43,46 @@ static char *json_forecast(const scen_t *s){
     n+=sprintf(o+n,"],\"sunset\":[");for(int i=0;i<6;i++){if(s->rise<0)n+=sprintf(o+n,"%s\"%04d-%02d-%02dT00:00\"",i?",":"",Y[i],M[i],D[i]);else n+=sprintf(o+n,"%s\"%04d-%02d-%02dT%02d:%02d\"",i?",":"",Y[i],M[i],D[i],s->set/60,(s->set%60+i)%60);}
     n+=sprintf(o+n,"],\"uv_index_max\":[");for(int i=0;i<6;i++)n+=sprintf(o+n,"%s%.2f",i?",":"",s->uv);
     n+=sprintf(o+n,"],\"wind_speed_10m_max\":[");for(int i=0;i<6;i++)n+=sprintf(o+n,"%s%.1f",i?",":"",s->wind+i*2);
-    n+=sprintf(o+n,"]}}");
+    n+=sprintf(o+n,"]}");
+    // 15 minute steps, from the step we're in
+    {int m0=s->h*60+s->mi/15*15;n+=sprintf(o+n,",\"minutely_15\":{\"time\":[");for(int i=0;i<9;i++){int m=m0+15*i;int dd=s->d+m/1440;m%=1440;n+=sprintf(o+n,"%s\"%04d-%02d-%02dT%02d:%02d\"",i?",":"",s->y,s->mo,dd,m/60,m%60);}
+     n+=sprintf(o+n,"],\"precipitation\":[");for(int i=0;i<9;i++)n+=sprintf(o+n,"%s%.1f",i?",":"",s->q[i]/10.0);
+     n+=sprintf(o+n,"],\"snowfall\":[");for(int i=0;i<9;i++)n+=sprintf(o+n,"%s%.2f",i?",":"",s->qsnow&&s->q[i]?s->q[i]/10.0*0.7:0.0);n+=sprintf(o+n,"]}");}
+    n+=sprintf(o+n,"}");
     return strdup(o);
 }
+static bool air_dead,alert_dead,us_place;
+static char *json_air(const scen_t *s){static char o[2000];
+    snprintf(o,sizeof o,"{\"latitude\":44.8,\"longitude\":-79.9,\"current\":{\"time\":\"%04d-%02d-%02dT%02d:00\",\"interval\":3600,\"us_aqi\":%d},"
+        "\"hourly\":{\"time\":[\"a\",\"b\",\"c\",\"d\"],\"pm2_5\":[%.1f,%.1f,%.1f,%.1f],\"ozone\":[%.1f,%.1f,%.1f,null],\"nitrogen_dioxide\":[%.1f,%.1f,%.1f,%.1f]}}",
+        s->y,s->mo,s->d,s->h,s->us,s->pm*.9,s->pm,s->pm*1.1,s->pm,s->o3,s->o3,s->o3,s->no2,s->no2,s->no2,s->no2);return strdup(o);}
+// warnings in the shape Environment Canada gives them: each area a feature, the same warning repeated for the next area, plus one that ended and one that ran out
+static void iso(char *o,const scen_t *s,int hours){int m=s->h*60+s->mi-s->utc/60+hours*60;int d=s->d+m/1440;m%=1440;sprintf(o,"%04d-%02d-%02dT%02d:%02d:00Z",s->y,s->mo,d,m/60,m%60);}
+static char *json_alerts(const scen_t *s){static char o[20000];int n=0;char t[40];
+    if(us_place){n+=sprintf(o+n,"{\"type\":\"FeatureCollection\",\"features\":[");
+        for(int i=0;i<s->nal;i++){const mal_t *a=&s->al[i];iso(t,s,a->alhours);const char *sv=a->alcol=='r'?"Extreme":a->alcol=='o'?"Severe":a->alcol=='y'?"Moderate":"Minor";
+            n+=sprintf(o+n,"%s{\"id\":\"x%d\",\"type\":\"Feature\",\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[-80,44],[-79,44],[-79,45],[-80,44]]]},\"properties\":{\"status\":\"Actual\",\"messageType\":\"Alert\",\"event\":\"%s\",\"severity\":\"%s\",\"headline\":\"%s issued\",\"description\":\"%s\",\"ends\":\"%s\"}}",i?",":"",i,a->alname,sv,a->alname,a->altext,t);}
+        n+=sprintf(o+n,"%s{\"type\":\"Feature\",\"properties\":{\"status\":\"Test\",\"messageType\":\"Alert\",\"event\":\"Test Message\",\"severity\":\"Minor\"}}]}",s->nal?",":"");return strdup(o);}
+    n+=sprintf(o+n,"{\"type\":\"FeatureCollection\",\"features\":[");int k=0;
+    for(int i=0;i<s->nal;i++)for(int rep=0;rep<2;rep++){const mal_t *a=&s->al[i];iso(t,s,a->alhours+rep);const char *col=a->alcol=='r'?"red":a->alcol=='o'?"orange":a->alcol=='y'?"yellow":"grey";
+        n+=sprintf(o+n,"%s{\"type\":\"Feature\",\"id\":\"a%d\",\"geometry\":null,\"properties\":{\"alert_name_en\":\"%s\",\"alert_type\":\"warning\",\"risk_colour_en\":\"%s\",\"status_en\":\"%s\",\"expiration_datetime\":\"%s\",\"alert_text_en\":\"%s\"}}",k?",":"",k,a->alname,col,rep?"updated":"issued",t,a->altext);k++;}
+    iso(t,s,5);n+=sprintf(o+n,"%s{\"type\":\"Feature\",\"id\":\"e1\",\"geometry\":null,\"properties\":{\"alert_name_en\":\"fog advisory\",\"risk_colour_en\":\"yellow\",\"status_en\":\"ended\",\"expiration_datetime\":\"%s\",\"alert_text_en\":\"over\"}}",k?",":"",t);k++;
+    iso(t,s,-1);n+=sprintf(o+n,",{\"type\":\"Feature\",\"id\":\"e2\",\"geometry\":null,\"properties\":{\"alert_name_en\":\"wind warning\",\"risk_colour_en\":\"orange\",\"status_en\":\"issued\",\"expiration_datetime\":\"%s\",\"alert_text_en\":\"ran out\"}}",t);
+    n+=sprintf(o+n,"],\"numberMatched\":%d,\"numberReturned\":%d}",k+2,k+2);return strdup(o);}
 static void v_snow(scen_t*s);static void v_thunder(scen_t*s);static void v_hot(scen_t*s);static void v_rain(scen_t*s);static void v_fog(scen_t*s);static void v_clearnight(scen_t*s);static scen_t base(void);
+static void v_cloudy(scen_t*s);static void v_blizzard(scen_t*s);
+// the clip's places each have their own weather, picked by latitude from the address (latitude= or point=)
+static scen_t by_lat(const char *url){const char *la=strstr(url,"latitude=");float lat=la?atof(la+9):0;if(!la){la=strstr(url,"point=");lat=la?atof(la+6):0;}if(!la){la=strstr(url,"bbox=");const char *c=la?strchr(la,','):NULL;lat=c?atof(c+1):0;}scen_t s=base();
+    if(lat>43&&lat<44)v_snow(&s);else if(lat>44.5f&&lat<45)v_cloudy(&s);else if(lat>46&&lat<47)v_blizzard(&s);else if(lat>25&&lat<26)v_thunder(&s);else if(lat>33&&lat<34)v_hot(&s);else if(lat>49&&lat<50)v_rain(&s);else if(lat>51&&lat<52)v_fog(&s);else if(lat>64&&lat<65)v_clearnight(&s);
+    return s;}
 char *H_answer(const char *url,int *code){
     *code=http_code;
     if(strstr(url,"api.open-meteo.com/v1/forecast")){if(web_dead)return NULL;if(bad_json)return strdup("{\"error\":true,\"reason\":\"Cannot initialize WeatherVariable from invalid String value\"}");
-        if(by_place){const char *la=strstr(url,"latitude=");float lat=la?atof(la+9):0;scen_t s=base();
-            if(lat>43&&lat<44)v_snow(&s);else if(lat>25&&lat<26)v_thunder(&s);else if(lat>33&&lat<34)v_hot(&s);else if(lat>49&&lat<50)v_rain(&s);else if(lat>51&&lat<52)v_fog(&s);else if(lat>64&&lat<65)v_clearnight(&s);
-            return json_forecast(&s);}
+        if(by_place){scen_t s=by_lat(url);return json_forecast(&s);}
         return json_forecast(&SC);}
+    if(strstr(url,"air-quality-api.open-meteo.com")){if(web_dead||air_dead)return NULL;if(by_place){scen_t s=by_lat(url);return json_air(&s);}return json_air(&SC);}
+    if(strstr(url,"api.weather.gc.ca/collections/weather-alerts")||strstr(url,"api.weather.gov/alerts/active")){if(web_dead||alert_dead)return NULL;
+        if(strstr(url,"api.weather.gov")!=NULL)us_place=true;else us_place=false;if(by_place){scen_t s=by_lat(url);return json_alerts(&s);}return json_alerts(&SC);}
     if(strstr(url,"geocoding-api")){*code=200;if(web_dead)return NULL;
         if(strstr(url,"name=Penetanguishene"))return strdup("{\"results\":[{\"id\":6100832,\"name\":\"Penetanguishene\",\"latitude\":44.76681,\"longitude\":-79.93286,\"elevation\":180.0,\"feature_code\":\"PPL\",\"country_code\":\"CA\",\"admin1_id\":6093943,\"timezone\":\"America/Toronto\",\"population\":8962,\"country_id\":6251999,\"country\":\"Canada\",\"admin1\":\"Ontario\"}],\"generationtime_ms\":0.6}");
         if(strstr(url,"name=Penet"))return strdup("{\"results\":[{\"name\":\"Penetanguishene\",\"latitude\":44.76681,\"longitude\":-79.93286,\"country_code\":\"CA\",\"country\":\"Canada\",\"admin1\":\"Ontario\"}]}");
@@ -70,22 +101,27 @@ char *H_answer(const char *url,int *code){
 }
 
 // ---------------------------------------------------------------- weather to try
-static scen_t base(void){scen_t s={"",3,1,-4,-9,18,32,78,2026,12,30,9,15,{3,71,73,3,2,0},{-2,-5,-8,-3,1,2},{-9,-12,-15,-9,-6,-4},{20,80,70,10,0,0},7*60+49,16*60+52,1.2f,-1,-18000};return s;}
+static scen_t base(void){scen_t s={"",3,1,-4,-9,18,32,78,2026,12,30,9,15,{3,71,73,3,2,0},{-2,-5,-8,-3,1,2},{-9,-12,-15,-9,-6,-4},{20,80,70,10,0,0},7*60+49,16*60+52,1.2f,-1,-18000,
+    {0},0,24,6,52,14,0,{{0}}};return s;}
+static const char BLIZ_TXT[]="Blizzard with near-zero visibility is expected or occurring.\\n\\nHazards: Reduced visibility in blowing snow. Snowfall amounts of 15 to 25 cm. Northwest winds gusting to 80 km/h.\\n\\nTiming: Tonight into Saturday.\\n\\nTravel is expected to be hazardous due to reduced visibility.\\n\\n###\\n\\nPlease continue to monitor alerts and forecasts issued by Environment Canada.";
+static const char COLD_TXT[]="Extreme cold wind chills near minus 40 are expected tonight. Frostbite can develop within minutes on exposed skin.";
+static const char HEAT_TXT[]="Daytime highs of 33 to 36 and overnight lows near 22 are expected for the next three days. Drink plenty of water and check on older family, friends and neighbours.";
 typedef struct{const char *tag;void(*f)(scen_t*);}var_t;
 static void v_clear(scen_t*s){s->code=0;s->temp=-12;s->feels=-19;s->dcode[0]=0;}
 static void v_clearnight(scen_t*s){s->code=0;s->isday=0;s->h=22;s->mi=40;s->temp=-17;s->feels=-25;s->wind=9;s->gust=15;s->dcode[0]=0;}
 static void v_partly(scen_t*s){s->code=2;s->temp=8;s->feels=6;s->dcode[0]=2;s->dmax[0]=11;s->dmin[0]=2;}
-static void v_cloudy(scen_t*s){s->code=3;}
+static void v_cloudy(scen_t*s){s->code=3;int q[9]={0,0,2,6,9,4,2,0,0};memcpy(s->q,q,sizeof q);}   // dry now, rain in about 30 minutes
 static void v_fog(scen_t*s){s->code=45;s->temp=2;s->feels=0;s->wind=4;s->gust=8;s->dcode[0]=45;s->dmax[0]=6;s->dmin[1]=-1;s->dmax[1]=7;}
 static void v_drizzle(scen_t*s){s->code=53;s->temp=6;s->feels=4;s->dcode[0]=53;s->dmax[0]=8;}
-static void v_rain(scen_t*s){s->code=63;s->temp=11;s->feels=9;s->dcode[0]=63;s->dmax[0]=13;s->dmin[0]=7;s->dpop[0]=90;s->dcode[1]=61;s->dcode[2]=2;s->dmax[1]=12;s->dmin[1]=6;s->dmax[2]=14;s->dmin[2]=7;}
+static void v_rain(scen_t*s){int q[9]={12,9,6,0,0,0,0,0,0};memcpy(s->q,q,sizeof q);s->us=38;s->code=63;s->temp=11;s->feels=9;s->dcode[0]=63;s->dmax[0]=13;s->dmin[0]=7;s->dpop[0]=90;s->dcode[1]=61;s->dcode[2]=2;s->dmax[1]=12;s->dmin[1]=6;s->dmax[2]=14;s->dmin[2]=7;}
 static void v_heavy(scen_t*s){s->code=82;s->temp=17;s->feels=17;s->wind=35;s->gust=62;s->dcode[0]=82;s->dmax[0]=19;s->dpop[0]=100;}
 static void v_frz(scen_t*s){s->code=67;s->temp=-1;s->feels=-6;s->dcode[0]=67;s->dmax[0]=0;}
-static void v_snow(scen_t*s){s->code=73;s->temp=-6;s->feels=-13;s->dcode[0]=73;}
-static void v_blizzard(scen_t*s){s->code=75;s->temp=-14;s->feels=-27;s->wind=48;s->gust=80;s->dcode[0]=75;s->dpop[0]=100;}
-static void v_thunder(scen_t*s){s->code=95;s->temp=27;s->feels=33;s->hum=85;s->wind=22;s->gust=55;s->h=16;s->mo=7;s->d=14;s->dcode[0]=95;s->dmax[0]=31;s->dmin[0]=19;s->dmax[1]=24;s->dmin[1]=15;s->dmax[2]=26;s->dmin[2]=16;s->dcode[1]=2;s->dcode[2]=0;s->uv=8;s->rise=5*60+51;s->set=20*60+58;}
+static void v_snow(scen_t*s){int q[9]={0,0,0,3,5,6,6,5,5};memcpy(s->q,q,sizeof q);s->qsnow=1;s->code=73;s->temp=-6;s->feels=-13;s->dcode[0]=73;}
+static void v_blizzard(scen_t*s){int q[9]={20,22,25,24,22,22,20,18,18};memcpy(s->q,q,sizeof q);s->qsnow=1;
+    s->nal=2;s->al[0]=(mal_t){"",  "blizzard warning",BLIZ_TXT,'r',20};s->al[1]=(mal_t){"","extreme cold warning",COLD_TXT,'y',30};s->code=75;s->temp=-14;s->feels=-27;s->wind=48;s->gust=80;s->dcode[0]=75;s->dpop[0]=100;}
+static void v_thunder(scen_t*s){int q[9]={0,8,30,25,6,0,0,0,0};memcpy(s->q,q,sizeof q);s->nal=1;s->al[0]=(mal_t){"","severe thunderstorm warning","Conditions are favourable for the development of severe thunderstorms that may be capable of producing very strong wind gusts, large hail and heavy rain.",'o',3};s->code=95;s->temp=27;s->feels=33;s->hum=85;s->wind=22;s->gust=55;s->h=16;s->mo=7;s->d=14;s->dcode[0]=95;s->dmax[0]=31;s->dmin[0]=19;s->dmax[1]=24;s->dmin[1]=15;s->dmax[2]=26;s->dmin[2]=16;s->dcode[1]=2;s->dcode[2]=0;s->uv=8;s->rise=5*60+51;s->set=20*60+58;}
 static void v_hail(scen_t*s){v_thunder(s);s->code=99;s->dcode[0]=99;}
-static void v_hot(scen_t*s){s->code=0;s->temp=36;s->feels=41;s->hum=40;s->h=15;s->mo=8;s->d=3;s->dcode[0]=0;for(int i=0;i<6;i++){s->dmax[i]=37-i;s->dmin[i]=24-i;s->dpop[i]=0;s->dcode[i]=0;}s->uv=10;s->rise=6*60+10;s->set=20*60+30;}
+static void v_hot(scen_t*s){s->us=158;s->pm=96;s->o3=150;s->no2=40;s->nal=1;s->al[0]=(mal_t){"","heat warning",HEAT_TXT,'y',50};s->code=0;s->temp=36;s->feels=41;s->hum=40;s->h=15;s->mo=8;s->d=3;s->dcode[0]=0;for(int i=0;i<6;i++){s->dmax[i]=37-i;s->dmin[i]=24-i;s->dpop[i]=0;s->dcode[i]=0;}s->uv=10;s->rise=6*60+10;s->set=20*60+30;}
 static void v_polar(scen_t*s){s->code=71;s->isday=0;s->h=12;s->temp=-31;s->feels=-44;s->rise=-1;s->dcode[0]=71;for(int i=0;i<6;i++){s->dmax[i]=-28-i;s->dmin[i]=-35-i;}}
 static void v_warmup(scen_t*s){s->code=2;s->temp=-8;s->dmax[0]=-6;s->dmax[1]=4;s->dmin[1]=-2;s->dcode[1]=61;}
 static void v_long(scen_t*s){s->code=81;s->temp=-0.4f;s->feels=-0.6f;s->dmax[0]=-0.4f;s->dmin[0]=-0.5f;}
@@ -180,7 +216,7 @@ static void flow(const char *dir){
     // the menu
     tap(K_A);S_(dir,"f26_menu");tapn(K_D,4,20);S_(dir,"f27_menu_lights");tapn(K_D,2,20);S_(dir,"f27b_menu_show");tap(K_A);
     for(int i=0;i<10;i++){char nm[32];snprintf(nm,sizeof nm,"fs%02d_show",i);S_(dir,nm);for(int j=0;j<12;j++){wait(250);snprintf(nm,sizeof nm,"fs%02d_show_%02d",i,j);S_(dir,nm);}tap(K_R);}
-    S_(dir,"fs10_round");tap(K_L);S_(dir,"fs11_back_one");wait(7000);S_(dir,"fs12_auto");tap(K_B);S_(dir,"fs13_menu");tapn(K_D,4,20);S_(dir,"f28_menu_about");tap(K_A);S_(dir,"f29_about");for(int i=0;i<12;i++){tap(K_D);char nm[24];snprintf(nm,sizeof nm,"f29_about_%02d",i);S_(dir,nm);}tapn(K_U,12,20);tap(K_B);
+    S_(dir,"fs10_round");tap(K_L);S_(dir,"fs11_back_one");wait(7000);S_(dir,"fs12_auto");tap(K_B);S_(dir,"fs13_menu");tapn(K_D,5,20);S_(dir,"f28_menu_about");tap(K_A);S_(dir,"f29_about");for(int i=0;i<32;i++){tap(K_D);char nm[24];snprintf(nm,sizeof nm,"f29_about_%02d",i);S_(dir,nm);}tapn(K_U,32,20);tap(K_B);
     tapn(K_U,10,20);tap(K_A);S_(dir,"f30_places");tap(K_D);tap(K_A);S_(dir,"f31_where2");tap(K_D);tap(K_D);tap(K_A);wait(100);town(dir,"Montr","f32_montreal");tap(K_A);wait(2200);S_(dir,"f33_montreal_now");
     tap(K_A);tap(K_A);S_(dir,"f34_places2");tap(K_A);S_(dir,"f35_popt");tap(K_D);tap(K_A);S_(dir,"f36_after_remove");tap(K_B);tap(K_B);wait(1500);
     // Up/Down switches places
@@ -214,6 +250,8 @@ static void fuzz(unsigned seed,int minutes){
         if(rand()%5000==0){HN.drop=!HN.drop;}
         if(rand()%4000==0){bad_json=!bad_json;}
         if(rand()%2000==0){http_code=rand()%4==0?503:200;}
+        if(rand()%2500==0){air_dead=!air_dead;}
+        if(rand()%2500==0){alert_dead=!alert_dead;}
         if(rand()%1500==0){HN.result=rand()%3==0?NET_NOPASS:NET_UP;}
         if(rand()%6000==0){const var_t *v=&VAR[rand()%NVAR];SC=base();v->f(&SC);}
         if(rand()%50000==0){H_now+=rand()%(3600*1000);}   // a long sleep
@@ -254,6 +292,27 @@ static void clip(const char *raw,const char *snd){
     fclose(rec);rec=NULL;fclose(H_snd);H_snd=NULL;
     printf("clip: %d frames, %.1f s\n",frames,frames/30.0);
 }
+
+// ---------------------------------------------------------------- the 1.2 clip: rain soon, air quality and warnings
+static void clip12(const char *raw,const char *snd){
+    fresh_start();by_place=true;H_seed(42);strcpy(HN.saved_ssid,"HomeNet");strcpy(HN.saved_pass,"password123");HN.web_ms=700;
+    ui_start();wait(2600);tap(K_A);wait(6000);
+    static const place_t P[3]={{"Penetanguishene","Ontario","CA",44.767f,-79.933f,0},{"Sudbury","Ontario","CA",46.49f,-80.99f,0},{"Phoenix","Arizona","US",33.45f,-112.07f,0}};
+    for(int i=0;i<3;i++){ui_test_add(&P[i]);wait(2500);}
+    tap(K_D);wait(2500);   // round to Penetanguishene
+    H_now+=5000;
+    rec=fopen(raw,"wb");H_snd=fopen(snd,"w");frames=0;uint32_t t0=H_now;fprintf(H_snd,"T0 %u\n",t0);
+    ui_start();wait(3000);
+    wait(7000);                          // cloudy, then "Rain in 30 min"
+    tap(K_R);wait(4500);tap(K_L);wait(1500);   // TODAY: the air
+    tap(K_D);wait(9000);                 // Sudbury: a blizzard warning comes in
+    tap(K_R);wait(16000);                // the warnings page, its words rolling up, then the next one
+    tap(K_R);wait(4000);tap(K_L);tap(K_L);wait(500);
+    tap(K_D);wait(7000);                 // Phoenix: a heat warning from the US weather service
+    tap(K_R);wait(7000);tap(K_R);wait(4500);   // its warning, then TODAY with smoky air
+    fclose(rec);rec=NULL;fclose(H_snd);H_snd=NULL;
+    printf("clip: %d frames, %.1f s\n",frames,frames/30.0);
+}
 // ---------------------------------------------------------------- the README pictures: the same recording as the clip, cut into parts
 static void rec_to(const char *dir,const char *name){if(rec)fclose(rec);char f[256];snprintf(f,sizeof f,"%s/%s.raw",dir,name);rec=fopen(f,"wb");}
 static void pics(const char *dir){
@@ -289,10 +348,64 @@ static void typeahead_w(const char *dir,const char *raw,const char *w){
     if(raw){fclose(rec);rec=NULL;fclose(H_snd);H_snd=NULL;}
     toronto_guess=false;
 }
+
+// ---------------------------------------------------------------- the new readers, on their own
+static int fails;
+#define CHECK(c,msg) do{if(!(c)){fails++;printf("FAIL: %s\n",msg);}else printf("ok: %s\n",msg);}while(0)
+static void units(void){
+    wx_t w;memset(&w,0,sizeof w);w.y=2027;w.mo=1;w.d=2;w.h=12;w.mi=5;w.utc_off=-18000;
+    CHECK(wx_utc_now(&w,0)==(int32_t)((9863L)*1440+17*60+5),"utc now: 2027-01-02 17:05 UTC is day 9863");
+    // a US answer: one real warning, a test message, a cancelled one, one already over
+    const char *us="{\"type\":\"FeatureCollection\",\"features\":["
+      "{\"properties\":{\"status\":\"Actual\",\"messageType\":\"Alert\",\"event\":\"Winter Storm Warning\",\"severity\":\"Severe\",\"description\":\"* WHAT...Heavy snow. Total snow accumulations of 8 to 12 inches.\\n\\n* WHERE...Erie County.\",\"expires\":\"2027-01-02T20:00:00-05:00\",\"ends\":\"2027-01-03T19:00:00-05:00\"}},"
+      "{\"properties\":{\"status\":\"Test\",\"messageType\":\"Alert\",\"event\":\"Test Message\",\"severity\":\"Unknown\"}},"
+      "{\"properties\":{\"status\":\"Actual\",\"messageType\":\"Cancel\",\"event\":\"Wind Advisory\",\"severity\":\"Moderate\"}},"
+      "{\"properties\":{\"status\":\"Actual\",\"messageType\":\"Update\",\"event\":\"Lake Effect Snow Warning\",\"severity\":\"Severe\",\"description\":\"old\",\"ends\":\"2027-01-02T11:00:00-05:00\"}},"
+      "{\"properties\":{\"status\":\"Actual\",\"messageType\":\"Alert\",\"event\":\"Special Weather Statement\",\"severity\":\"Moderate\",\"description\":\"x\",\"ends\":null,\"expires\":\"2027-01-02T14:00:00-05:00\"}}]}";
+    alerts_t a;bool ok=wx_parse_alerts(us,"US",wx_utc_now(&w,0),&a);
+    CHECK(ok&&a.n==2,"US: 2 warnings kept (test, cancel and ended left out)");
+    if(ok&&a.n>=1){printf("   %s / %c / %s\n",a.a[0].name,a.a[0].colour,a.a[0].text);CHECK(!strcmp(a.a[0].name,"Winter Storm Warning")&&a.a[0].colour=='o',"US: most serious first, orange");
+        CHECK(a.a[0].until==wx_utc_now(&w,0)+30*60+55,"US: until read with its offset (Jan 3 7 PM Eastern)");}
+    // an empty answer, a broken one, one cut short
+    CHECK(wx_parse_alerts("{\"type\":\"FeatureCollection\",\"features\":[]}","CA",0,&a)&&a.n==0,"empty: ok, no warnings");
+    CHECK(!wx_parse_alerts("{\"features\":[{\"properties\":{\"alert_name_en\":\"bliz","CA",0,&a),"cut short inside the first: not ok (shown as not checked)");
+    CHECK(wx_parse_alerts("{\"features\":[{\"properties\":{\"alert_name_en\":\"snow squall warning\",\"risk_colour_en\":\"orange\",\"alert_text_en\":\"a \\\"quoted\\\" } brace\"}},{\"properties\":{\"alert_name_en\":\"wind warn","CA",0,&a)&&a.n==1&&!strcmp(a.a[0].name,"Snow squall warning"),"cut short after one: the whole one is kept");
+    CHECK(!wx_parse_alerts("<html>502</html>","CA",0,&a),"an error page: not ok");
+    // very long text is cut at a word with ...
+    {static char big[8000];strcpy(big,"{\"features\":[{\"properties\":{\"alert_name_en\":\"snowfall warning\",\"risk_colour_en\":\"yellow\",\"alert_text_en\":\"");for(int i=0;i<600;i++)strcat(big,"snow ");strcat(big,"\"}}]}");
+     CHECK(wx_parse_alerts(big,"CA",0,&a)&&a.n==1&&strlen(a.a[0].text)<WX_ALTXT&&!strcmp(a.a[0].text+strlen(a.a[0].text)-3,"..."),"long text cut with ...");
+     CHECK(!strcmp(a.a[0].name,"Snowfall warning"),"name gets a capital");}
+    // four different warnings: the three most serious are kept
+    CHECK(wx_parse_alerts("{\"features\":[{\"properties\":{\"alert_name_en\":\"a\",\"risk_colour_en\":\"grey\"}},{\"properties\":{\"alert_name_en\":\"b\",\"risk_colour_en\":\"red\"}},{\"properties\":{\"alert_name_en\":\"c\",\"risk_colour_en\":\"yellow\"}},{\"properties\":{\"alert_name_en\":\"d\",\"risk_colour_en\":\"orange\"}}]}","CA",0,&a)&&a.n==3&&a.a[0].colour=='r'&&a.a[2].colour=='y',"four warnings: three most serious, in order");
+    // rain soon
+    memset(&w,0,sizeof w);w.nq=8;w.q0=23*60+45;float q1[8]={0,0,.3f,.5f,0,0,0,0};memcpy(w.qmm,q1,sizeof q1);char o[32];
+    const char *r=wx_soon(&w,23*60+50,o);CHECK(r&&!strcmp(r,"Rain in 25 min"),"rain in 25 min, across midnight");if(r)printf("   %s\n",r);
+    r=wx_soon(&w,0*60+12,o);CHECK(r&&!strcmp(r,"Rain soon"),"rain soon");if(r)printf("   %s\n",r);
+    r=wx_soon(&w,0*60+20,o);CHECK(r&&!strcmp(r,"Dry in 25 min"),"once it's raining: dry in 25 min");if(r)printf("   %s\n",r);
+    r=wx_soon(&w,2*60+30,o);CHECK(!r,"forecast too old: nothing");
+    r=wx_soon(&w,22*60,o);CHECK(!r,"forecast not started yet: nothing");
+    float q2[8]={.4f,.4f,0,.2f,0,0,0,0};memcpy(w.qmm,q2,sizeof q2);w.q0=600;r=wx_soon(&w,605,o);CHECK(r&&!strcmp(r,"Dry in 55 min"),"raining: dry once 2 steps in a row are dry");if(r)printf("   %s\n",r);
+    float q3[8]={.0f,0,0,0,0,0,0,.9f};memcpy(w.qmm,q3,sizeof q3);r=wx_soon(&w,605,o);CHECK(!r,"rain more than an hour away: nothing");
+    float q4[8]={0,.05f,.08f,0,0,0,0,0};memcpy(w.qmm,q4,sizeof q4);r=wx_soon(&w,605,o);CHECK(!r,"a trace under 0.1 mm: nothing");
+    memset(w.qmm,0,sizeof w.qmm);w.qmm[1]=.2f;w.qsnow[1]=.3f;r=wx_soon(&w,605,o);CHECK(r&&!strcmp(r,"Snow in 10 min"),"snow");if(r)printf("   %s\n",r);
+    // air
+    aq_t q;const char *word;
+    CHECK(wx_parse_air("{\"current\":{\"us_aqi\":42},\"hourly\":{\"pm2_5\":[5,5,5,5],\"ozone\":[58,58,58,58],\"nitrogen_dioxide\":[9,9,9,9]}}",&q),"air read");
+    printf("   aqhi %.2f us %d\n",q.aqhi,q.us);CHECK(wx_air_level(&q,"CA",&word)==2&&!strcmp(word,"LOW"),"clean air: AQHI 2 LOW");CHECK(wx_air_level(&q,"US",&word)==42&&!strcmp(word,"GOOD"),"US AQI 42 GOOD");
+    CHECK(wx_parse_air("{\"current\":{\"us_aqi\":190},\"hourly\":{\"pm2_5\":[150,160,170,null],\"ozone\":[60,60,60,null],\"nitrogen_dioxide\":[20,20,20,null]}}",&q),"smoke read");
+    printf("   aqhi %.2f\n",q.aqhi);CHECK(wx_air_level(&q,"CA",&word)>=9,"wildfire smoke: AQHI 9 or more");CHECK(wx_air_level(&q,"GB",&word)==190&&!strcmp(word,"BAD"),"elsewhere: US AQI");
+    CHECK(wx_parse_air("{\"current\":{\"us_aqi\":null},\"hourly\":{}}",&q)==false,"no numbers: not ok");
+    CHECK(wx_alerts_here("CA")&&wx_alerts_here("US")&&wx_alerts_here("PR")&&!wx_alerts_here("GB"),"which countries have warnings");
+    char u[WX_URL_MAX];place_t p={"Penetanguishene","Ontario","CA",44.767f,-79.933f,0};wx_url_alerts(u,&p);printf("   %s\n",u);wx_url_air(u,&p);printf("   %s\n",u);wx_url_forecast(u,&p);printf("   %d chars: %s\n",(int)strlen(u),u);
+    p.cc[0]='U';p.cc[1]='S';wx_url_alerts(u,&p);printf("   %s\n",u);
+    printf("%d failed\n",fails);
+}
 int main(int argc,char **argv){
     const char *m=argc>1?argv[1]:"shots";
+    if(!strcmp(m,"units")){units();return fails?1:0;}
     if(!strcmp(m,"shots")){shots(argc>2?argv[2]:"/tmp");printf("edge problems: %d %s\ntouching: %d\n%s",edge_total,edge_where,touch_total,touch_where);return 0;}
     if(!strcmp(m,"clip")){clip(argv[2],argv[3]);return 0;}
+    if(!strcmp(m,"clip12")){clip12(argv[2],argv[3]);printf("edge problems: %d %s\ntouching: %d\n%s",edge_total,edge_where,touch_total,touch_where);return 0;}
     if(!strcmp(m,"pics")){pics(argv[2]);return 0;}
     if(!strcmp(m,"typeahead")){typeahead_w(argv[2],argc>3?argv[3]:NULL,argc>4?argv[4]:"pene");printf("edge problems: %d %s\ntouching: %d\n%s",edge_total,edge_where,touch_total,touch_where);return 0;}
     if(!strcmp(m,"fuzz")){fuzz(argc>2?atoi(argv[2]):1,argc>3?atoi(argv[3]):60);return 0;}
