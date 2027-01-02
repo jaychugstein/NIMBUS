@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -92,7 +93,15 @@ void p_shared_wifi_set(const char *ssid,const char *pass){nvs_handle_t h;if(!sha
 // ---------------------------------------------------------------- web pages, fetched in their own task
 #define BODY_MAX (32*1024)   // the forecast is about 6 KB
 static char *s_body;static volatile int s_web=WEB_IDLE,s_code;static volatile int s_len;static char s_url[800];static TaskHandle_t s_webt;
+// the real time: every web answer says when it was sent ("Date: Sat, 02 Jan 2027 17:44:22 GMT"), so the clock is right to the second
+static volatile int64_t s_utc0;static volatile uint32_t s_utc_ms;
+static int64_t days1970(int y,int m,int d){y-=m<=2;int64_t era=(y>=0?y:y-399)/400;int yoe=y-era*400;int doy=(153*(m+(m>2?-3:9))+2)/5+d-1;int doe=yoe*365+yoe/4-yoe/100+doy;return era*146097+doe-719468;}
+static void read_date(const char *v){static const char *M="JanFebMarAprMayJunJulAugSepOctNovDec";char mon[4]={0};int d,y,h,mi,s;
+    const char *c=strchr(v,',');if(!c)return;if(sscanf(c+1,"%d %3s %d %d:%d:%d",&d,mon,&y,&h,&mi,&s)!=6)return;const char *f=strstr(M,mon);if(!f||y<2025||y>2100)return;
+    int m=(int)(f-M)/3+1;s_utc0=days1970(y,m,d)*86400+h*3600+mi*60+s;s_utc_ms=p_ms();}
+int64_t p_utc(void){int64_t u=s_utc0;if(!u)return 0;return u+(int64_t)(uint32_t)(p_ms()-s_utc_ms)/1000;}
 static esp_err_t on_http(esp_http_client_event_t *e){
+    if(e->event_id==HTTP_EVENT_ON_HEADER&&e->header_key&&e->header_value&&!strcasecmp(e->header_key,"Date"))read_date(e->header_value);
     if(e->event_id==HTTP_EVENT_ON_DATA&&e->data_len>0){int n=e->data_len;if(s_len+n>BODY_MAX-1)n=BODY_MAX-1-s_len;if(n>0){memcpy(s_body+s_len,e->data,n);s_len+=n;s_body[s_len]=0;}}
     return ESP_OK;}
 static volatile uint32_t s_want,s_doing;static SemaphoreHandle_t s_umx;   // only the newest request's answer is ever handed back

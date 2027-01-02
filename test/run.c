@@ -57,7 +57,11 @@ static char *json_air(const scen_t *s){static char o[2000];
         "\"hourly\":{\"time\":[\"a\",\"b\",\"c\",\"d\"],\"pm2_5\":[%.1f,%.1f,%.1f,%.1f],\"ozone\":[%.1f,%.1f,%.1f,null],\"nitrogen_dioxide\":[%.1f,%.1f,%.1f,%.1f]}}",
         s->y,s->mo,s->d,s->h,s->us,s->pm*.9,s->pm,s->pm*1.1,s->pm,s->o3,s->o3,s->o3,s->no2,s->no2,s->no2,s->no2);return strdup(o);}
 // warnings in the shape Environment Canada gives them: each area a feature, the same warning repeated for the next area, plus one that ended and one that ran out
-static void iso(char *o,const scen_t *s,int hours){int m=s->h*60+s->mi-s->utc/60+hours*60;int d=s->d+m/1440;m%=1440;sprintf(o,"%04d-%02d-%02dT%02d:%02d:00Z",s->y,s->mo,d,m/60,m%60);}
+static void iso(char *o,const scen_t *s,int hours){
+    if(p_utc()){int64_t t=p_utc()/60*60+hours*3600;int64_t dd=t/86400;int sec=(int)(t%86400);   // from the web's clock, as a real weather office would
+        int64_t z=dd+719468,era=z/146097;int doe=(int)(z-era*146097),yoe=(doe-doe/1460+doe/36524-doe/146096)/365;int y=(int)(yoe+era*400),doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153,d=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9;y+=m<=2;
+        sprintf(o,"%04d-%02d-%02dT%02d:%02d:00Z",y,m,d,sec/3600,sec/60%60);return;}
+    int m=s->h*60+s->mi-s->utc/60+hours*60;int d=s->d+m/1440;m%=1440;sprintf(o,"%04d-%02d-%02dT%02d:%02d:00Z",s->y,s->mo,d,m/60,m%60);}
 static char *json_alerts(const scen_t *s){static char o[20000];int n=0;char t[40];
     if(us_place){n+=sprintf(o+n,"{\"type\":\"FeatureCollection\",\"features\":[");
         for(int i=0;i<s->nal;i++){const mal_t *a=&s->al[i];iso(t,s,a->alhours);const char *sv=a->alcol=='r'?"Extreme":a->alcol=='o'?"Severe":a->alcol=='y'?"Moderate":"Minor";
@@ -71,6 +75,11 @@ static char *json_alerts(const scen_t *s){static char o[20000];int n=0;char t[40
     n+=sprintf(o+n,"],\"numberMatched\":%d,\"numberReturned\":%d}",k+2,k+2);return strdup(o);}
 static void v_snow(scen_t*s);static void v_thunder(scen_t*s);static void v_hot(scen_t*s);static void v_rain(scen_t*s);static void v_fog(scen_t*s);static void v_clearnight(scen_t*s);static scen_t base(void);
 static void v_cloudy(scen_t*s);static void v_blizzard(scen_t*s);
+// the web's clock, as a real answer's Date line gives it: 7 minutes into the weather service's 15 minute step
+static bool no_clock;
+static long d1970(int y,int m,int d){y-=m<=2;long era=(y>=0?y:y-399)/400;int yoe=y-era*400;int doy=(153*(m+(m>2?-3:9))+2)/5+d-1;int doe=yoe*365+yoe/4-yoe/100+doy;return era*146097+doe-719468;}
+static void set_clock(const scen_t *s){if(no_clock){H_utc0=0;return;}if(by_place&&H_utc0)return;   // the clip's places share one real clock
+    H_utc0=(int64_t)d1970(s->y,s->mo,s->d)*86400+(s->h*60+s->mi+7)*60-s->utc;H_utc_ms=H_now+HN.web_ms;}
 // the clip's places each have their own weather, picked by latitude from the address (latitude= or point=)
 static scen_t by_lat(const char *url){const char *la=strstr(url,"latitude=");float lat=la?atof(la+9):0;if(!la){la=strstr(url,"point=");lat=la?atof(la+6):0;}if(!la){la=strstr(url,"bbox=");const char *c=la?strchr(la,','):NULL;lat=c?atof(c+1):0;}scen_t s=base();
     if(lat>43&&lat<44)v_snow(&s);else if(lat>44.5f&&lat<45)v_cloudy(&s);else if(lat>46&&lat<47)v_blizzard(&s);else if(lat>25&&lat<26)v_thunder(&s);else if(lat>33&&lat<34)v_hot(&s);else if(lat>49&&lat<50)v_rain(&s);else if(lat>51&&lat<52)v_fog(&s);else if(lat>64&&lat<65)v_clearnight(&s);
@@ -78,8 +87,7 @@ static scen_t by_lat(const char *url){const char *la=strstr(url,"latitude=");flo
 char *H_answer(const char *url,int *code){
     *code=http_code;
     if(strstr(url,"api.open-meteo.com/v1/forecast")){if(web_dead)return NULL;if(bad_json)return strdup("{\"error\":true,\"reason\":\"Cannot initialize WeatherVariable from invalid String value\"}");
-        if(by_place){scen_t s=by_lat(url);return json_forecast(&s);}
-        return json_forecast(&SC);}
+        {scen_t s=by_place?by_lat(url):SC;set_clock(&s);return json_forecast(&s);}}
     if(strstr(url,"air-quality-api.open-meteo.com")){if(web_dead||air_dead)return NULL;if(by_place){scen_t s=by_lat(url);return json_air(&s);}return json_air(&SC);}
     if(strstr(url,"api.weather.gc.ca/collections/weather-alerts")||strstr(url,"api.weather.gov/alerts/active")){if(web_dead||alert_dead)return NULL;
         if(strstr(url,"api.weather.gov")!=NULL)us_place=true;else us_place=false;if(by_place){scen_t s=by_lat(url);return json_alerts(&s);}return json_alerts(&SC);}
@@ -159,7 +167,7 @@ static void check_touch(const char *name){
 }
 static void check_edge(const char *name){check_touch(name);int b=edge_bad();if(b){edge_total+=b;if(strlen(edge_where)<3800){strcat(edge_where,name);strcat(edge_where," ");}}}
 
-static void fresh_start(void){H_wipe();H_now=1000;H_left=false;HN.saved_ssid[0]=0;HN.saved_pass[0]=0;HN.result=NET_UP;HN.drop=false;HN.good_pass[0]=0;web_dead=false;bad_json=false;for(int i=0;i<3;i++)auto_dead[i]=false;http_code=200;}
+static void fresh_start(void){H_wipe();H_now=1000;H_left=false;HN.saved_ssid[0]=0;HN.saved_pass[0]=0;HN.result=NET_UP;HN.drop=false;HN.good_pass[0]=0;web_dead=false;bad_json=false;for(int i=0;i<3;i++)auto_dead[i]=false;http_code=200;H_utc0=0;no_clock=false;}
 static void setup_place(const char *ssid){
     // saved Wi-Fi, then type a town
     strcpy(HN.saved_ssid,ssid);strcpy(HN.saved_pass,"password123");ui_start();wait(2600);tap(K_A);wait(6000);
@@ -251,6 +259,7 @@ static void fuzz(unsigned seed,int minutes){
         if(rand()%4000==0){bad_json=!bad_json;}
         if(rand()%2000==0){http_code=rand()%4==0?503:200;}
         if(rand()%2500==0){air_dead=!air_dead;}
+        if(rand()%3000==0){no_clock=!no_clock;}
         if(rand()%2500==0){alert_dead=!alert_dead;}
         if(rand()%1500==0){HN.result=rand()%3==0?NET_NOPASS:NET_UP;}
         if(rand()%6000==0){const var_t *v=&VAR[rand()%NVAR];SC=base();v->f(&SC);}

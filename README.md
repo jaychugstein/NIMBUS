@@ -16,7 +16,7 @@ NIMBUS turns your [POOM](https://github.com/The-POOM/the_poom) into a little wea
   <img src="pictures/skies.png" alt="Six POOMs showing NIMBUS: snow in Toronto, a thunderstorm in Miami with the screen and lights flashing white, sun in Phoenix, rain in Vancouver, fog in London and a clear night in Reykjavik">
 </p>
 
-**Version 1.2** · [The pages](#the-pages) · [Rain in the next hour](#rain-in-the-next-hour) · [Air quality](#air-quality) · [Weather warnings](#weather-warnings) · [The lights](#the-lights) · [Places](#places) · [Settings](#settings) · [Buttons](#buttons) · [Put it on your POOM](#put-it-on-your-poom) · [Questions](#questions)
+**Version 1.2.1** · [The pages](#the-pages) · [Rain in the next hour](#rain-in-the-next-hour) · [Air quality](#air-quality) · [Weather warnings](#weather-warnings) · [The lights](#the-lights) · [Places](#places) · [Settings](#settings) · [Buttons](#buttons) · [Put it on your POOM](#put-it-on-your-poom) · [Questions](#questions)
 
 ## The pages
 
@@ -157,6 +157,8 @@ To open it again later: **THE GAMER**, then **GAME SLOT**, then **PLAY CURRENT G
 **Why no warnings where I live?** For now NIMBUS only knows the weather offices of Canada and the US. Other places still get the weather, rain in the next hour and air quality.
 
 **Why did Find me pick a city I'm not in?** It asks ipapi.co, ipwho.is or ip-api.com where your internet address is. That gives a rough location, and for many people it's the city where their internet company connects them. Type your town instead, and it shows up after a few letters.
+
+**Where does the clock come from?** Every answer from the web says when it was sent, so NIMBUS sets its clock from that, to the second, and adds the offset for your place's time zone. Until the first answer comes in, it shows the time of the last weather it has.
 
 **How often does it update?** The weather every 15 minutes while it's open, warnings every 10 minutes and air quality every hour. **Update now** in Settings gets it straight away. If the Wi-Fi drops, it keeps showing the last weather and marks it **OLD** or **NO WI-FI**.
 

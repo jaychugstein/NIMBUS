@@ -7,6 +7,7 @@
 enum { K_U=1, K_D=2, K_L=4, K_R=8, K_A=16, K_B=32 };   // A: the outer button (pick), B: the inner one (back)
 
 uint32_t p_ms(void);                               // milliseconds since switch-on
+int64_t  p_utc(void);                              // the real time (seconds since 1970, UTC) from the web's own clock, or 0 until it's known
 uint8_t  p_keys(void);                             // buttons held now
 void     p_show(const uint8_t fb[1024]);           // send the picture
 void     p_contrast(uint8_t c);

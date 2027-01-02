@@ -1,5 +1,9 @@
 # What's new
 
+## 1.2.1
+- The clock is right to the minute. It used to show the time of the weather service's last 15 minute step, so it could be up to 15 minutes behind. Now it takes the real time from the web's own clock, which every answer carries. Rain in the next hour and warnings' end times use it too.
+- A long warning name, like "Severe thunderstorm warning", rolls along on the NOW page so you can read all of it, instead of being cut short.
+
 ## 1.2
 - Rain in the next hour. When rain or snow is about to start, the NOW page says so, like "Rain in 30 min". When it's about to stop, it says "Dry in 45 min".
 - Air quality on the TODAY page, where gusts used to be: Canada's AQHI in Canada, the US AQI everywhere else. Gusts now take turns with the wind's label on a gusty day.

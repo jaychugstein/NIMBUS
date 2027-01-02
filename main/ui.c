@@ -12,7 +12,7 @@
 #include <math.h>
 #include <ctype.h>
 
-#define VERSION "1.2"
+#define VERSION "1.2.1"
 #define MAXP 6
 #define REFRESH_MS (15*60*1000)
 
@@ -84,7 +84,12 @@ static void tstr(char *o,float c){snprintf(o,12,"%d`",wx_round(wx_t_show(c,SV.f)
 static void clock_str(char *o,int min){int h=(min/60)%24,m=min%60;if(SV.clock24)snprintf(o,12,"%d:%02d",h,m);else snprintf(o,12,"%d:%02d %s",(h+11)%12+1,m,h<12?"AM":"PM");}
 static void hour_str(char *o,int h){h=((h%24)+24)%24;if(SV.clock24)snprintf(o,8,"%02d",h);else snprintf(o,8,"%d%s",(h+11)%12+1,h<12?"AM":"PM");}
 // local time now for this reading: the reading's own time plus however long ago it came in
-static int local_min(const wx_t *w,int idx){uint32_t el=now-W_at[idx];if(W_old[idx])el=0;return (w->h*60+w->mi+(int)(el/60000))%1440;}
+// The real time there: the web's own clock plus the place's offset from UTC. Until that's known, the reading's own time plus how long ago it came in
+// (the weather service gives the start of its 15 minute step, so on its own that can be up to 15 minutes behind)
+static int64_t local_secs(const wx_t *w){int64_t u=p_utc();return u>1700000000?u+w->utc_off:0;}
+static int local_min(const wx_t *w,int idx){int64_t l=local_secs(w);if(l)return (int)(((l/60)%1440+1440)%1440);uint32_t el=now-W_at[idx];if(W_old[idx])el=0;return (w->h*60+w->mi+(int)(el/60000))%1440;}
+static int local_dow(const wx_t *w,int lm){int64_t l=local_secs(w);if(l)return (int)(((l/86400+4)%7+7)%7);return (w->dow+(lm<w->h*60+w->mi?1:0))%7;}   // 1 Jan 1970 was a Thursday
+static int32_t utc_min_now(int idx){int64_t u=p_utc();if(u>1700000000)return (int32_t)((u-946684800)/60);return wx_utc_now(&W[idx],(int)((now-W_at[idx])/60000));}   // minutes since 2000
 static bool day_now(const wx_t *w,int idx){if(W_old[idx]||now-W_at[idx]<10*60000)return w->is_day;int m=local_min(w,idx);
     if(w->rise[0]<0||w->set[0]<0)return w->is_day;return m>=w->rise[0]&&m<w->set[0];}
 
@@ -174,7 +179,7 @@ static void job_poll(void){
         else W_fails[i]++;}
     else if(j==J_AIR){int i=job_place;if(i>=SV.np)return;aq_t a;if(ok&&wx_parse_air(b,&a)){A[i]=a;A_at[i]=now;}}
     else if(j==J_ALERT){int i=job_place;if(i>=SV.np||!W_have[i])return;alerts_t t;
-        if(ok&&wx_parse_alerts(b,SV.pl[i].cc,wx_utc_now(&W[i],(int)((now-W_at[i])/60000)),&t)){
+        if(ok&&wx_parse_alerts(b,SV.pl[i].cc,utc_min_now(i),&t)){
             bool fresh=false;for(int x=0;x<t.n;x++){bool was=false;for(int y=0;y<AL[i].n&&AL[i].ok;y++)if(!strcmp(AL[i].a[y].name,t.a[x].name))was=true;if(!was)fresh=true;}
             AL[i]=t;AL_at[i]=now;
             if(fresh&&i==SV.cur&&scr==S_WX){s_warn();say(t.n>1?"WEATHER WARNINGS":"WEATHER WARNING");}   // a warning you haven't been told about yet
@@ -366,7 +371,9 @@ static void page_now(void){
     if(turn==0)J(fit(wd,120,true),4,39,1,1);
     else if(sl&&turn==1){if(!strncmp(sl,"Dry",3))J(sl,4,39,1,1);else{bool fl2=!strncmp(sl,"Snow",4);glyph(fl2?G_FLAKE:G_DROP,7,4,41,"soon icon");J(fit(sl,120-(fl2?7:5)-5,true),4+(fl2?7:5)+5,39,1,1);}}
     else{const alert_t *a=&al->a[turn-1-(sl?1:0)];glyph(G_WARN,8,4,40,"warn icon");
-        if(Jw(a->name,1)<=106)J(a->name,18,39,1,1);else{char u[40];snprintf(u,sizeof u,"%s",a->name);upper(u);S(fit(u,106,false),18,42,1);}}   // a long name goes small, so none of it is lost
+        int nw=Jw(a->name,1);if(nw<=110)J(a->name,15,39,1,1);
+        else{int over=nw-110,ph=(int)(now%3200),off=ph<500?0:(ph-500)*over/2200;if(off>over)off=over;   // a long name rolls along so all of it shows in its turn
+            clip_on(15,38,110,13);J(a->name,15-off,39,1,1);clip_off();}}
     hline(3,124,52,1);
     char v[24];
     tstr(a,w->feels);stat(G_THERMO,3,a,22,54);
@@ -383,7 +390,7 @@ static void tile(int cx,int y,const char *lab,const char *big,const char *small)
 // Today: six tiles in two rows, then the daylight with the sun on its way across
 static void page_today(void){
     const wx_t *w=cw();if(!w){no_data("today");return;}
-    char t[40],v[40],a[12],b[12];int lm=local_min(w,SV.cur);clock_str(a,lm);snprintf(t,sizeof t,"%s %s",WX_DAY3[(w->dow+(lm<w->h*60+w->mi?1:0))%7],a);
+    char t[40],v[40],a[12],b[12];int lm=local_min(w,SV.cur);clock_str(a,lm);snprintf(t,sizeof t,"%s %s",WX_DAY3[local_dow(w,lm)],a);
     title("Today",t);
     tstr(a,w->feels);tile(23,13,"FEELS",a,NULL);
     int wk=wx_round(wx_w_show(w->wind,SV.f)),gk=wx_round(wx_w_show(w->gust,SV.f));
@@ -468,7 +475,7 @@ static void page_alert(void){
     static const char *CW[4]={"","YELLOW","ORANGE","RED"};int sv=a->colour=='r'?3:a->colour=='o'?2:a->colour=='y'?1:0;
     char info[48],until[24]="";
     if(a->until){int32_t lm=a->until+w->utc_off/60;int dd=(int)((lm/1440)%7);int dow=(6+dd)%7;   // 2000-01-01 was a Saturday
-        int32_t nowu=wx_utc_now(w,(int)((now-W_at[SV.cur])/60000));char c[12];clock_str(c,(int)(((lm%1440)+1440)%1440));
+        int32_t nowu=utc_min_now(SV.cur);char c[12];clock_str(c,(int)(((lm%1440)+1440)%1440));
         if(a->until-nowu<18*60)snprintf(until,sizeof until,"UNTIL %s",c);else snprintf(until,sizeof until,"UNTIL %s %s",WX_DAY3[dow],c);}
     snprintf(info,sizeof info,"%s%s%s",sv?CW[sv]:"",sv&&until[0]?"  ":"",until);if(!info[0])strcpy(info,"IN FORCE NOW");
     S(fit(info,120,false),4,yi,1);int yr=yi+8;hline(3,124,yr,1);

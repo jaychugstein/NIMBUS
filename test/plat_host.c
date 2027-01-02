@@ -7,6 +7,8 @@
 uint32_t H_now;uint8_t H_keys;uint8_t H_fb[1024];uint8_t H_led[9][3];int H_contrast=255;bool H_left;
 FILE *H_snd;
 uint32_t p_ms(void){return H_now;}
+int64_t H_utc0;uint32_t H_utc_ms;   // the web's clock, as its answers would give it (0: no clock yet)
+int64_t p_utc(void){if(!H_utc0)return 0;return H_utc0+(int64_t)(H_now-H_utc_ms)/1000;}
 uint8_t p_keys(void){return H_keys;}
 void p_show(const uint8_t fb[1024]){memcpy(H_fb,fb,1024);}
 void p_contrast(uint8_t c){H_contrast=c;}
